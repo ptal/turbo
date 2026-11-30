@@ -56,13 +56,13 @@ namespace lala {
 class IDiagnostics {
 public:
   using allocator_type = battery::standard_allocator;
-  using F = TFormula<allocator_type>;
   using this_type = IDiagnostics;
 
 private:
   battery::string<allocator_type> ad_name;
   battery::string<allocator_type> description;
-  F uninterpretable_formula;
+  /** A copy of the formula that could not be interpreted, as the only root of its arena (empty for a top-level diagnostics). */
+  FormulaArena<allocator_type> uninterpretable_formula;
   AType aty;
   battery::vector<IDiagnostics, allocator_type> suberrors;
   bool fatal;
@@ -92,9 +92,10 @@ public:
    : fatal(fatal),
      ad_name(std::move(ad_name)),
      description(std::move(description)),
-     uninterpretable_formula(uninterpretable_formula),
      aty(aty)
-  {}
+  {
+    this->uninterpretable_formula.push_root(copy_into(uninterpretable_formula, this->uninterpretable_formula), false);
+  }
 
   CUDA NI this_type& add_suberror(IDiagnostics&& suberror) {
     fatal |= suberror.is_fatal();
@@ -231,7 +232,7 @@ template <class F> using fstring = battery::string<typename F::allocator_type>;
 template <bool diagnose = false, class F, class Alloc>
 CUDA NI bool interpret_existential_in(const F& f, VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
   const char* name = "VarEnv";
-  const auto& vname = battery::get<0>(f.exists());
+  const auto vname = battery::get<0>(f.exists());
   if(aty == UNTYPED) {
     RETURN_INTERPRETATION_ERROR("Untyped abstract type: variable `" + fstring<F>(vname.to_string().c_str()) + "` has no abstract type.");
   }
@@ -562,12 +563,12 @@ namespace impl {
   CUDA NI bool interpret_bound_type(const F& f, B& tell, IDiagnostics& diagnostics) {
     const char* name = B::name;
     assert(f.is(F::E));
-    const auto& sort = battery::get<1>(f.exists());
+    const auto sort = battery::get<1>(f.exists());
     if(sort.is_int()) {
       return true;   // `top()` is the initial value, nothing to meet.
     }
     else {
-      const auto& vname = battery::get<0>(f.exists());
+      const auto vname = battery::get<0>(f.exists());
       RETURN_INTERPRETATION_ERROR("The type of `" + fstring<F>(vname.to_string().c_str()) + "` can only be `Int`.")
     }
   }
@@ -660,7 +661,7 @@ namespace impl {
   CUDA NI bool interpret_existential_bitset(const F& f, NBitset<N, Mem, T>& k, IDiagnostics& diagnostics) {
     using basic_type = typename NBitset<N, Mem, T>::basic_type;
     const char* name = NBitset<N, Mem, T>::name;
-    const auto& sort = battery::get<1>(f.exists());
+    const auto sort = battery::get<1>(f.exists());
     if(sort.is_int()) {
       return true;
     }
@@ -669,7 +670,7 @@ namespace impl {
       return true;
     }
     else {
-      const auto& vname = battery::get<0>(f.exists());
+      const auto vname = battery::get<0>(f.exists());
       RETURN_INTERPRETATION_ERROR(("NBitset only supports variables of type `Int` or `Bool`, but `" + fstring<F>(vname.to_string().c_str()) + "` has another sort."));
     }
   }
@@ -790,7 +791,8 @@ CUDA NI bool interpret_ask_in(const F& f, const Env& env, NBitset<N, Mem, T>& k,
   using basic_type = typename NBitset<N, Mem, T>::basic_type;
   const char* name = NBitset<N, Mem, T>::name;
   basic_type b = basic_type::top();
-  auto nf = negate(f);
+  FormulaArena<typename F::allocator_type> scratch;
+  auto nf = negate_like(f, scratch);
   if(!nf.has_value()) {
     RETURN_INTERPRETATION_ERROR("Could not negate the formula in order to ask-interpret it.");
   }
@@ -864,20 +866,22 @@ CUDA NI bool interpret_ask_in(const F& f, const Env& env, ZInterval<VT, Mem>& k,
   else if(f.is_binary() && f.sig() == IN && f.seq(0).is_variable()
    && f.seq(1).is(F::S) && f.seq(1).s().size() == 1)
   {
-    const auto& lb = battery::get<0>(f.seq(1).s()[0]);
-    const auto& ub = battery::get<1>(f.seq(1).s()[0]);
+    // Copies: with a `Term`, `s()[0]` is a temporary.
+    const auto lb = battery::get<0>(f.seq(1).s()[0]);
+    const auto ub = battery::get<1>(f.seq(1).s()[0]);
+    FormulaArena<typename F::allocator_type> scratch;
     if(lb == ub) {
       CALL_WITH_ERROR_CONTEXT(
         "Failed to interpret the decomposition of set membership `x in {[v..v]}` into equality `x == v`.",
-        (interpret_ask_in<diagnose>(F::make_binary(f.seq(0), ZEQ, lb), env, k, diagnostics)));
+        (interpret_ask_in<diagnose>(make_binary_like(f.seq(0), ZEQ, lb, scratch), env, k, diagnostics)));
     }
     // An interval of sets is an interval of the inclusion order.
     Sig geq_sig = lb.is(F::S) ? SUPSETEQ : instantiate_op(GEQ, lb);
     Sig leq_sig = ub.is(F::S) ? SUBSETEQ : instantiate_op(LEQ, ub);
     CALL_WITH_ERROR_CONTEXT_WITH_MERGE(
       "Failed to interpret the decomposition of set membership `x in {[l..u]}` into `x >= l /\\ x <= u`.",
-      (interpret_ask_in<diagnose>(F::make_binary(f.seq(0), geq_sig, lb), env, itv.lb(), diagnostics) &&
-       interpret_ask_in<diagnose>(F::make_binary(f.seq(0), leq_sig, ub), env, itv.ub(), diagnostics)),
+      (interpret_ask_in<diagnose>(make_binary_like(f.seq(0), geq_sig, lb, scratch), env, itv.lb(), diagnostics) &&
+       interpret_ask_in<diagnose>(make_binary_like(f.seq(0), leq_sig, ub, scratch), env, itv.ub(), diagnostics)),
       (k.meet(itv))
     );
   }
@@ -1305,9 +1309,9 @@ namespace impl {
       int left = f.seq(0).is_binary() ? 1 : 0;
       int right = f.seq(1).is_binary() ? 1 : 0;
       if((sig == ZEQ || sig == EQUIV)  && (left + right == 1)) {
-        auto& X = f.seq(left);
-        auto& Y = f.seq(right).seq(0);
-        auto& Z = f.seq(right).seq(1);
+        const auto& X = f.seq(left);
+        const auto& Y = f.seq(right).seq(0);
+        const auto& Z = f.seq(right).seq(1);
         bytecode_type bytecode;
         bytecode.op = f.seq(right).sig();
         if(X.is_variable() && Y.is_variable() && Z.is_variable() &&
@@ -1557,6 +1561,31 @@ CUDA NI bool interpret_cn_in(const lala::Typed<IProp>& iprop, const F& f, Env& e
   // Any other formula is a constraint, interpreted in the propagators domain (and, for the
   // formulas it cannot represent, in its underlying store of variables).
   return lala::ginterpret_in<lala::IKind::TELL, diagnose>(iprop, f, env, intermediate.constraints, diagnostics);
+}
+
+/** Interpret the constraint network held by `arena` (the conjunction of its roots), see the version on a formula below. */
+template <bool diagnose = false, class TellAlloc = battery::standard_allocator,
+  class IProp, class FAlloc, class Env, class Alloc>
+CUDA NI bool interpret_and_tell_cn(IProp& iprop, const lala::atypes<IProp>& types, const lala::FormulaArena<FAlloc>& arena, Env& env,
+  Objective& objective, SearchStrategies<Alloc>& strategies, IDiagnostics& diagnostics,
+  TellAlloc tell_alloc = TellAlloc{})
+{
+  auto snap = env.snapshot();
+  interpreted_cn<IProp, TellAlloc> intermediate(tell_alloc);
+  intermediate.objective = objective;
+  auto roots = arena.roots();
+  for(size_t i = 0; i < roots.size(); ++i) {
+    if(!interpret_cn_in<diagnose>(lala::typed(iprop, types), lala::Term<FAlloc>(arena, roots[i]), env, intermediate, diagnostics)) {
+      env.restore(snap);
+      return false;
+    }
+  }
+  iprop.deduce(intermediate.constraints);
+  objective = intermediate.objective;
+  for(int i = 0; i < intermediate.strategies.size(); ++i) {
+    strategies.push_back(StrategyType<Alloc>(intermediate.strategies[i], strategies.get_allocator()));
+  }
+  return true;
 }
 
 /** Interpret the constraint network `f` and, on success, deduce the constraints in `iprop` and
