@@ -21,6 +21,36 @@ namespace fs = std::filesystem;
 using Itv = ZInterval<int>;
 using IStore = VStore<Itv, standard_allocator>;
 
+/** The temporary variables of the ternary form are anonymous (`SymID::fresh`).
+ * The expected outputs name them `__VAR_Z_<i>` and `__VAR_B_<i>`, numbered per sort in their order of declaration,
+ * which is the order in which the ternarization introduces them. */
+template <class F>
+F name_temporaries(const F& t) {
+  if(!t.is(F::Seq)) {
+    return t;
+  }
+  std::unordered_map<SymID, SymID> names;
+  int z = 0, b = 0;
+  for(int i = 0; i < t.seq().size(); ++i) {
+    if(t.seq(i).is(F::E)) {
+      const auto& [x, sort] = t.seq(i).exists();
+      if(!x.is_named()) {
+        names[x] = SymID(sort.is_bool() ? "__VAR_B_" + std::to_string(b++) : "__VAR_Z_" + std::to_string(z++));
+      }
+    }
+  }
+  F res = t;
+  res.inplace_map([&](F& leaf, const F&) {
+    if(leaf.is(F::LV) && names.contains(leaf.lv())) {
+      leaf = F::make_lvar(names[leaf.lv()]);
+    }
+    else if(leaf.is(F::E) && names.contains(battery::get<0>(leaf.exists()))) {
+      leaf = F::make_exists(names[battery::get<0>(leaf.exists())], battery::get<1>(leaf.exists()));
+    }
+  });
+  return res;
+}
+
 template <class F>
 bool contains(const F &f, const F &must_contain)
 {
@@ -57,7 +87,7 @@ void test_ternarize(
   }
 
   std::chrono::high_resolution_clock::time_point begin = std::chrono::high_resolution_clock::now();
-  auto ternarized = ternarize(f1);
+  auto ternarized = name_temporaries(ternarize(f1));
   std::chrono::high_resolution_clock::time_point end = std::chrono::high_resolution_clock::now();
   if (ternarized.seq().size() < 100)
   {

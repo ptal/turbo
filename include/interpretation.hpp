@@ -233,12 +233,12 @@ CUDA NI bool interpret_existential_in(const F& f, VarEnv<Alloc>& env, AType aty,
   const char* name = "VarEnv";
   const auto& vname = battery::get<0>(f.exists());
   if(aty == UNTYPED) {
-    RETURN_INTERPRETATION_ERROR("Untyped abstract type: variable `" + fstring<F>(vname.data()) + "` has no abstract type.");
+    RETURN_INTERPRETATION_ERROR("Untyped abstract type: variable `" + fstring<F>(vname.to_string().c_str()) + "` has no abstract type.");
   }
   auto var = env.variable_of(vname);
   if(var.has_value()) {
     if(var->get().sort != battery::get<1>(f.exists())) {
-      RETURN_INTERPRETATION_ERROR("Invalid redeclaration with different sort: variable `" + fstring<F>(vname.data()) + "` has already been declared and the sort does not coincide.");
+      RETURN_INTERPRETATION_ERROR("Invalid redeclaration with different sort: variable `" + fstring<F>(vname.to_string().c_str()) + "` has already been declared and the sort does not coincide.");
     }
   }
   avar = env.extends_vars(aty, vname, battery::get<1>(f.exists()));
@@ -260,7 +260,7 @@ CUDA NI bool interpret_lv_in(const F& f, const VarEnv<Alloc>& env, AType aty, AV
         return true;
       }
       else {
-        RETURN_INTERPRETATION_ERROR("Variable `" + fstring<F>(vname.data()) + "` has not been declared in the abstract domain `" + fstring<F>::from_int(aty) + "`.");
+        RETURN_INTERPRETATION_ERROR("Variable `" + fstring<F>(vname.to_string().c_str()) + "` has not been declared in the abstract domain `" + fstring<F>::from_int(aty) + "`.");
       }
     }
     else {
@@ -270,7 +270,7 @@ CUDA NI bool interpret_lv_in(const F& f, const VarEnv<Alloc>& env, AType aty, AV
     }
   }
   else {
-    RETURN_INTERPRETATION_ERROR("Undeclared variable `" + fstring<F>(vname.data()) + "`.");
+    RETURN_INTERPRETATION_ERROR("Undeclared variable `" + fstring<F>(vname.to_string().c_str()) + "`.");
   }
 }
 
@@ -568,7 +568,7 @@ namespace impl {
     }
     else {
       const auto& vname = battery::get<0>(f.exists());
-      RETURN_INTERPRETATION_ERROR("The type of `" + fstring<F>(vname.data()) + "` can only be `Int`.")
+      RETURN_INTERPRETATION_ERROR("The type of `" + fstring<F>(vname.to_string().c_str()) + "` can only be `Int`.")
     }
   }
 
@@ -670,7 +670,7 @@ namespace impl {
     }
     else {
       const auto& vname = battery::get<0>(f.exists());
-      RETURN_INTERPRETATION_ERROR(("NBitset only supports variables of type `Int` or `Bool`, but `" + fstring<F>(vname.data()) + "` has another sort."));
+      RETURN_INTERPRETATION_ERROR(("NBitset only supports variables of type `Int` or `Bool`, but `" + fstring<F>(vname.to_string().c_str()) + "` has another sort."));
     }
   }
 
