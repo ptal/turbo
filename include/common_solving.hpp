@@ -421,10 +421,10 @@ public:
         f = F::make_binary(f,
           Sig::AND,
           F::make_binary(
-            F::make_exists(f.seq(0).type(), minimize_obj, battery::get<1>(max_var)),
+            F::make_exists(minimize_obj, battery::get<1>(max_var)),
             Sig::AND,
             F::make_binary(
-              F::make_lvar(f.seq(0).type(), minimize_obj),
+              F::make_lvar(minimize_obj),
               battery::get<1>(max_var).is_real() ? Sig::REQ : Sig::ZEQ,
               F::make_unary(battery::get<1>(max_var).is_real() ? Sig::RNEG : Sig::ZNEG, f.seq(0)))));
       }

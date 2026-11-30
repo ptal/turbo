@@ -155,7 +155,7 @@ public:
         printf("%d\n", aty);
       }
       print_line("  Formula: ", indent);
-      uninterpretable_formula.print(true);
+      uninterpretable_formula.print();
       printf("\n");
       print_indent(indent);
       printf("  Description: %s\n", description.data());
@@ -225,14 +225,14 @@ public:
 /** A string in the allocator of the formula `F`, used to build diagnostics messages. */
 template <class F> using fstring = battery::string<typename F::allocator_type>;
 
-/** Interpret an existential quantifier in `env`, and return the abstract variable created.
+/** Interpret an existential quantifier in `env` as a variable of the abstract element typed `aty`, and return the abstract variable created.
  * Variable redeclaration does not lead to an error, instead the abstract type of the variable is
  * added to the abstract variables list (`avars`) of the variable. */
 template <bool diagnose = false, class F, class Alloc>
-CUDA NI bool interpret_existential_in(const F& f, VarEnv<Alloc>& env, AVar& avar, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_existential_in(const F& f, VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
   const char* name = "VarEnv";
   const auto& vname = battery::get<0>(f.exists());
-  if(f.type() == UNTYPED) {
+  if(aty == UNTYPED) {
     RETURN_INTERPRETATION_ERROR("Untyped abstract type: variable `" + fstring<F>(vname.data()) + "` has no abstract type.");
   }
   auto var = env.variable_of(vname);
@@ -241,25 +241,26 @@ CUDA NI bool interpret_existential_in(const F& f, VarEnv<Alloc>& env, AVar& avar
       RETURN_INTERPRETATION_ERROR("Invalid redeclaration with different sort: variable `" + fstring<F>(vname.data()) + "` has already been declared and the sort does not coincide.");
     }
   }
-  avar = env.extends_vars(f.type(), vname, battery::get<1>(f.exists()));
+  avar = env.extends_vars(aty, vname, battery::get<1>(f.exists()));
   return true;
 }
 
-/** Interpret an occurrence of a logical variable in `env`. */
+/** Interpret an occurrence of a logical variable in `env` as its abstract variable in the abstract element typed `aty`.
+ * If `aty` is `UNTYPED`, the first abstract variable declared is taken as a representative. */
 template <bool diagnose = false, class F, class Alloc>
-CUDA NI bool interpret_lv_in(const F& f, const VarEnv<Alloc>& env, AVar& avar, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_lv_in(const F& f, const VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
   const char* name = "VarEnv";
   const auto& vname = f.lv();
   auto var = env.variable_of(vname);
   if(var.has_value()) {
-    if(f.type() != UNTYPED) {
-      auto avarf = var->get().avar_of(f.type());
+    if(aty != UNTYPED) {
+      auto avarf = var->get().avar_of(aty);
       if(avarf.has_value()) {
         avar = AVar(*avarf);
         return true;
       }
       else {
-        RETURN_INTERPRETATION_ERROR("Variable `" + fstring<F>(vname.data()) + "` has not been declared in the abstract domain `" + fstring<F>::from_int(f.type()) + "`.");
+        RETURN_INTERPRETATION_ERROR("Variable `" + fstring<F>(vname.data()) + "` has not been declared in the abstract domain `" + fstring<F>::from_int(aty) + "`.");
       }
     }
     else {
@@ -273,32 +274,31 @@ CUDA NI bool interpret_lv_in(const F& f, const VarEnv<Alloc>& env, AVar& avar, I
   }
 }
 
-/** A variable environment can interpret formulas of two forms:
- *    - Existential formula with a valid abstract type (`f.type() != UNTYPED`).
- *    - Variable occurrence.
+/** A variable environment can interpret formulas of two forms, in the abstract element typed `aty`:
+ *    - Existential formula, which requires a valid abstract type (`aty != UNTYPED`).
+ *    - Variable occurrence (see `interpret_lv_in` for `aty == UNTYPED`).
  * It returns an abstract variable (`AVar`) corresponding to the variable created (existential) or
  * already present (occurrence). */
 template <bool diagnose = false, class F, class Alloc>
-CUDA NI bool interpret_in(const F& f, VarEnv<Alloc>& env, AVar& avar, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_in(const F& f, VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
   const char* name = "VarEnv";
   if(f.is(F::E)) {
-    return interpret_existential_in<diagnose>(f, env, avar, diagnostics);
+    return interpret_existential_in<diagnose>(f, env, aty, avar, diagnostics);
   }
   else if(f.is(F::LV)) {
-    return interpret_lv_in<diagnose>(f, env, avar, diagnostics);
+    return interpret_lv_in<diagnose>(f, env, aty, avar, diagnostics);
   }
   else {
     RETURN_INTERPRETATION_ERROR("Unsupported formula: `VarEnv` can only interpret quantifiers and occurrences of variables.");
   }
 }
 
-/** Interpret an occurrence of a variable as an abstract variable of the abstract element typed `aty`.
- * Contrarily to `interpret_in`, an untyped occurrence of a logical variable is not resolved to the first abstract variable declared, but to the one of type `aty`. */
+/** Interpret an occurrence of a variable as an abstract variable of the abstract element typed `aty`. */
 template <bool diagnose = false, class F, class Alloc>
 CUDA NI bool interpret_var_in(const F& f, const VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
   const char* name = "VarEnv";
   if(f.is(F::LV)) {
-    return interpret_lv_in<diagnose>(f.map_atype(aty), env, avar, diagnostics);
+    return interpret_lv_in<diagnose>(f, env, aty, avar, diagnostics);
   }
   else {
     RETURN_INTERPRETATION_ERROR("Unsupported formula: expected an occurrence of a variable.");
@@ -647,10 +647,10 @@ CUDA NI TFormula<Allocator> deinterpret_in(const B& a, AVar avar, const Env& env
     return F::make_false();
   }
   return F::make_binary(
-    F::make_lvar(avar.aty(), env.name_of(avar)),
+    F::make_lvar(env.name_of(avar)),
     bound_logic<typename B::basic_type>::sig_order(),
     deinterpret_constant<F>(a),
-    UNTYPED, allocator);
+    allocator);
 }
 
 /* --- NBitset --- */
@@ -916,7 +916,7 @@ CUDA NI TFormula<Allocator> deinterpret_in(const ZInterval<VT, Mem>& a, AVar x, 
   }
   logic_set<F> logical_set(1, allocator);
   logical_set[0] = battery::make_tuple(deinterpret_constant<F>(a.lb()), deinterpret_constant<F>(a.ub()));
-  return F::make_binary(F::make_lvar(x.aty(), env.name_of(x)), IN, F::make_set(std::move(logical_set)), UNTYPED, allocator);
+  return F::make_binary(F::make_lvar(env.name_of(x)), IN, F::make_set(std::move(logical_set)), allocator);
 }
 
 /** Deinterpret the interval to a logical constant, taken from the lower bound.
@@ -1132,7 +1132,7 @@ namespace impl {
     typename A::template var_dom<Alloc2> k;
     if(interpret_tell_in<diagnose>(f, env, k.dom, diagnostics)) {
       AVar avar;
-      if(interpret_in<diagnose>(f.map_atype(store.aty()), env, avar, diagnostics)) {
+      if(interpret_in<diagnose>(f, env, store.aty(), avar, diagnostics)) {
         assert(avar.aty() == store.aty());
         k.idx = avar.vid();
         tell.push_back(k);
@@ -1196,9 +1196,6 @@ namespace impl {
     I& tell, IDiagnostics& diagnostics)
   {
     const char* name = VStore<U, Alloc>::name;
-    if(f.type() != UNTYPED && f.type() != store.aty()) {
-      RETURN_INTERPRETATION_ERROR("The abstract type of this predicate does not match the one of the current abstract element.");
-    }
     if constexpr(kind == IKind::TELL) {
       if(f.is(F::E)) {
         return interpret_existential_store<diagnose>(store, f, env, tell, diagnostics);
@@ -1226,13 +1223,7 @@ namespace impl {
  * quantifier. In that case, the store will only be equivalent modulo the `env` structure. */
 template <IKind kind, bool diagnose = false, class F, class Env, class I, class U, class Alloc>
 CUDA NI bool interpret_in(const Typed<VStore<U, Alloc>>& store, const F& f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
-  const char* name = VStore<U, Alloc>::name;
-  if(f.is_untyped() || f.type() == store.aty()) {
-    return impl::interpret_predicate_store<kind, diagnose>(store, f, env, intermediate, diagnostics);
-  }
-  else {
-    RETURN_INTERPRETATION_ERROR("This abstract element cannot interpret a formula with a different type.");
-  }
+  return impl::interpret_predicate_store<kind, diagnose>(store, f, env, intermediate, diagnostics);
 }
 
 template <bool diagnose = false, class F, class Env, class I, class U, class Alloc>
@@ -1252,9 +1243,7 @@ namespace impl {
   CUDA TFormula<typename Env::allocator_type> deinterpret_var_store(const Typed<VStore<U, Alloc>>& store,
     AVar avar, const U2& dom, const Env& env, const Allocator2& allocator)
   {
-    auto f = deinterpret_in(dom, avar, env, allocator);
-    f.type_as(store.aty());
-    return std::move(f);
+    return deinterpret_in(dom, avar, env, allocator);
   }
 
   /** Deinterpret an element `vd` of the intermediate representation of a store (the index `-1` represents `false`). */
@@ -1278,10 +1267,10 @@ CUDA NI TFormula<Allocator2> deinterpret_in(const Typed<VStore<U, Alloc>>& store
   typename F::Sequence seq{allocator};
   for(int i = 0; i < store->vars(); ++i) {
     AVar v(store.aty(), i);
-    seq.push_back(F::make_exists(store.aty(), env.name_of(v), env.sort_of(v)));
+    seq.push_back(F::make_exists(env.name_of(v), env.sort_of(v)));
     seq.push_back(impl::deinterpret_var_store(store, v, (*store)[i], env, allocator));
   }
-  return F::make_nary(AND, std::move(seq), store.aty());
+  return F::make_nary(AND, std::move(seq));
 }
 
 template<class I, class Env, class U, class Alloc, class Allocator2 = typename Env::allocator_type>
@@ -1298,7 +1287,7 @@ CUDA NI TFormula<Allocator2> deinterpret_in(const Typed<VStore<U, Alloc>>& store
     for(int i = 0; i < intermediate.size(); ++i) {
       seq.push_back(impl::deinterpret_var_dom_store(store, intermediate[i], env, allocator));
     }
-    return F::make_nary(AND, std::move(seq), store.aty());
+    return F::make_nary(AND, std::move(seq));
   }
 }
 
@@ -1310,9 +1299,6 @@ namespace impl {
   template <IKind kind, bool diagnose, class F, class Env, class Intermediate, class A, class Alloc>
   CUDA bool interpret_formula_pir(const Typed<PIR<A, Alloc>>& pir, const F& f, Env& env, Intermediate& intermediate, IDiagnostics& diagnostics) {
     const char* name = PIR<A, Alloc>::name;
-    if(f.type() != pir.aty() && !f.is_untyped()) {
-      RETURN_INTERPRETATION_ERROR("The type of the formula does not match the type of this abstract domain.");
-    }
     if(f.is_binary()) {
       Sig sig = f.sig();
       // Expect constraint of the form X = Y <OP> Z, or Y <OP> Z = X.
@@ -1360,12 +1346,9 @@ CUDA NI bool interpret_in(const Typed<PIR<A, Alloc>>& pir, const F& f, Env& env,
     error_context = diagnostics.num_suberrors();
   }
   bool res = false;
-  AType current = f.type();
-  const_cast<F&>(f).type_as(pir.types.sub.aty); // We will restore the type after the call to the sub-domain.
   if(interpret_in<kind, diagnose>(typed(*pir->subdomain(), pir.types.sub), f, env, intermediate.sub_value, diagnostics)) {
     res = true;
   }
-  const_cast<F&>(f).type_as(current);
   if(!res) {
     res = impl::interpret_formula_pir<kind, diagnose>(pir, f, env, intermediate, diagnostics);
   }
@@ -1390,10 +1373,10 @@ namespace impl {
   CUDA NI TFormula<Allocator2> deinterpret_bytecode(const Typed<PIR<A, Alloc>>& pir, bytecode_type bytecode, const Env& env, Allocator2 allocator) {
     using F = TFormula<Allocator2>;
     AType sub_aty = pir.types.sub.aty;
-    auto X = F::make_lvar(sub_aty, env.name_of(AVar(sub_aty, bytecode.x)));
-    auto Y = F::make_lvar(sub_aty, env.name_of(AVar(sub_aty, bytecode.y)));
-    auto Z = F::make_lvar(sub_aty, env.name_of(AVar(sub_aty, bytecode.z)));
-    return F::make_binary(X, ZEQ, F::make_binary(Y, bytecode.op, Z, pir.aty(), allocator), pir.aty(), allocator);
+    auto X = F::make_lvar(env.name_of(AVar(sub_aty, bytecode.x)));
+    auto Y = F::make_lvar(env.name_of(AVar(sub_aty, bytecode.y)));
+    auto Z = F::make_lvar(env.name_of(AVar(sub_aty, bytecode.z)));
+    return F::make_binary(X, ZEQ, F::make_binary(Y, bytecode.op, Z, allocator), allocator);
   }
 }
 
@@ -1409,7 +1392,7 @@ CUDA NI TFormula<Allocator2> deinterpret_in(const Typed<PIR<A, Alloc>>& pir, con
     }
     seq.push_back(impl::deinterpret_bytecode(pir, pir->load_deduce(i), env, allocator));
   }
-  return F::make_nary(AND, std::move(seq), pir.aty());
+  return F::make_nary(AND, std::move(seq));
 }
 
 template<class Env, class A, class Alloc, class Allocator2 = typename Env::allocator_type>
@@ -1426,7 +1409,7 @@ CUDA NI TFormula<Allocator2> deinterpret_in(const Typed<PIR<A, Alloc>>& pir, con
   for(int i = 0; i < intermediate.bytecodes.size(); ++i) {
     seq.push_back(impl::deinterpret_bytecode(pir, intermediate.bytecodes[i], env, allocator));
   }
-  return F::make_nary(AND, std::move(seq), pir.aty());
+  return F::make_nary(AND, std::move(seq));
 }
 
 } // namespace lala

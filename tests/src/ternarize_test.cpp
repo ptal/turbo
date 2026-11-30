@@ -52,7 +52,7 @@ void test_ternarize(
   if (f1.seq().size() < 100)
   {
     printf("\n Orignal formula : ");
-    f1.print(false);
+    f1.print();
     printf("\n");
   }
 
@@ -62,7 +62,7 @@ void test_ternarize(
   if (ternarized.seq().size() < 100)
   {
     printf("Ternarized formula : ");
-    ternarized.print(false);
+    ternarized.print();
     printf("\n");
   }
 
@@ -79,7 +79,7 @@ void test_ternarize(
     if (f2.seq().size() < 100)
     {
       printf("\n Expected formula : ");
-      f2.print(false);
+      f2.print();
       printf("\n");
     }
 

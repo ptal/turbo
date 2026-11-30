@@ -27,20 +27,33 @@ using F = TFormula<standard_allocator>;
 static SymID var_x = "x";
 static SymID var_y = "y";
 
+/** The abstract type given to the declaration `f` by an annotation `abstract(n)`, or `UNTYPED`. */
+inline AType abstract_type_of(const F& f, const AbstractTypes& types) {
+  if(f.is(F::E)) {
+    auto it = types.find(battery::get<0>(f.exists()));
+    if(it != types.end()) {
+      return it->second;
+    }
+  }
+  return UNTYPED;
+}
+
+/** Interpret the declarations of `fzn` in a fresh environment, each in the abstract element given by its annotation `abstract(n)`. */
 inline VarEnv<standard_allocator> env_with(const char* fzn) {
   VarEnv<standard_allocator> env;
-  auto f = parse_flatzinc_str<standard_allocator>(fzn);
+  AbstractTypes types;
+  auto f = parse_flatzinc_str<standard_allocator>(fzn, types);
   EXPECT_TRUE(f);
   IDiagnostics diagnostics;
   if(f->is(F::Seq) && f->sig() == AND) {
     for(int i = 0; i < f->seq().size(); ++i) {
       AVar avar;
-      EXPECT_TRUE(interpret_in(f->seq(i), env, avar, diagnostics));
+      EXPECT_TRUE(interpret_in(f->seq(i), env, abstract_type_of(f->seq(i), types), avar, diagnostics));
     }
   }
   else {
     AVar avar;
-    EXPECT_TRUE(interpret_in(*f, env, avar, diagnostics));
+    EXPECT_TRUE(interpret_in(*f, env, abstract_type_of(*f, types), avar, diagnostics));
   }
   return std::move(env);
 }
@@ -237,14 +250,14 @@ void check_interpret_idempotence(const char* fzn) {
   lala::atypes<L> types1, types2;
   L value1 = create_and_interpret_and_tell<L, ternarize_formula>(fzn, env1, types1);
   F f1 = deinterpret_in(typed(value1, types1), env1);
-  f1.print(true);
+  f1.print();
   printf("\n");
   L value2 = make_top<L>(env2, types2);
   IDiagnostics diagnostics;
   EXPECT_TRUE(interpret_and_tell(f1, env2, value2, types2, diagnostics));
   EXPECT_EQ(value1, value2);
   F f2 = deinterpret_in(typed(value2, types2), env2);
-  f2.print(true);
+  f2.print();
   printf("\n");
   EXPECT_EQ(f1, f2);
 }
