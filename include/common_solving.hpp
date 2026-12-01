@@ -363,19 +363,23 @@ public:
    * The formula is then syntactically simplified in place (stage `eval`).
   */
   void parse_cn(Arena& arena) {
-    FormulaPtr f;
+    bool parsed = false;
     if(config.input_format() == InputFormat::FLATZINC) {
-      f = parse_flatzinc(config.problem_path.data(), solver_output);
+      parsed = parse_flatzinc(std::string(config.problem_path.data()), arena, solver_output);
     }
 #ifdef WITH_XCSP3PARSER
     else if(config.input_format() == InputFormat::XCSP3) {
-      f = parse_xcsp3(config.problem_path.data(), solver_output);
+      FormulaPtr f = parse_xcsp3(config.problem_path.data(), solver_output);
+      if(f) {
+        roots_from_tformula(*f, arena);
+        parsed = true;
+      }
     }
 #endif
     else if(config.input_format() == InputFormat::TCN) {
-      f = parse_tcn(config.problem_path.data(), solver_output);
+      parsed = parse_tcn(std::string(config.problem_path.data()), arena, solver_output);
     }
-    if(!f) {
+    if(!parsed) {
       std::cerr << "Could not parse input file." << std::endl;
       exit(EXIT_FAILURE);
     }
@@ -385,11 +389,9 @@ public:
     }
     if(config.print_ast) {
       printf("%% Parsed AST:\n");
-      f->print();
+      arena.print();
       printf("\n");
     }
-    roots_from_tformula(*f, arena);
-    f = nullptr;
     // The TCN format is a lower-level language (Booleans are integers), hence it is not checked.
     if(config.input_format() != InputFormat::TCN) {
       WFDiagnostic<basic_allocator_type> diag;
