@@ -21,125 +21,134 @@ namespace fs = std::filesystem;
 using Itv = ZInterval<int>;
 using IStore = VStore<Itv, standard_allocator>;
 
+/** `r` where the variables are renamed by `names` (new nodes are built only where something is renamed). */
+Ref rename(Arena& a, Ref r, const std::unordered_map<SymID, SymID>& names) {
+  if(r.is_var()) {
+    auto it = names.find(r.var());
+    return it == names.end() ? r : Ref::var(it->second);
+  }
+  else if(a.is_exists(r)) {
+    auto it = names.find(a.exists_var(r));
+    return it == names.end() ? r : a.make_exists(it->second, a.exists_sort(r));
+  }
+  else if(a.is_app(r)) {
+    std::vector<Ref> cs;
+    bool changed = false;
+    // `make` can reallocate the arena: the children are read by index, not through a span.
+    for(size_t i = 0; i < a.arity(r); ++i) {
+      cs.push_back(rename(a, a.child(r, i), names));
+      changed |= cs.back() != a.child(r, i);
+    }
+    return changed ? a.make(a.op(r), battery::span<const Ref>(cs.data(), cs.size()), false) : r;
+  }
+  return r;
+}
+
 /** The temporary variables of the ternary form are anonymous (`SymID::fresh`).
  * The expected outputs name them `__VAR_Z_<i>` and `__VAR_B_<i>`, numbered per sort in their order of declaration,
  * which is the order in which the ternarization introduces them. */
-template <class F>
-F name_temporaries(const F& t) {
-  if(!t.is(F::Seq)) {
-    return t;
-  }
+void name_temporaries(Arena& a) {
   std::unordered_map<SymID, SymID> names;
   int z = 0, b = 0;
-  for(int i = 0; i < t.seq().size(); ++i) {
-    if(t.seq(i).is(F::E)) {
-      const auto& [x, sort] = t.seq(i).exists();
+  for(Ref r : a.roots()) {
+    if(a.is_exists(r)) {
+      SymID x = a.exists_var(r);
       if(!x.is_named()) {
-        names[x] = SymID(sort.is_bool() ? "__VAR_B_" + std::to_string(b++) : "__VAR_Z_" + std::to_string(z++));
+        names[x] = SymID(a.exists_sort(r).is_bool() ? "__VAR_B_" + std::to_string(b++) : "__VAR_Z_" + std::to_string(z++));
       }
     }
   }
-  F res = t;
-  res.inplace_map([&](F& leaf, const F&) {
-    if(leaf.is(F::LV) && names.contains(leaf.lv())) {
-      leaf = F::make_lvar(names[leaf.lv()]);
-    }
-    else if(leaf.is(F::E) && names.contains(battery::get<0>(leaf.exists()))) {
-      leaf = F::make_exists(names[battery::get<0>(leaf.exists())], battery::get<1>(leaf.exists()));
-    }
-  });
-  return res;
+  std::vector<Ref> roots(a.roots().begin(), a.roots().end());
+  for(Ref& r : roots) {
+    r = rename(a, r, names);
+  }
+  a.set_roots(battery::span<const Ref>(roots.data(), roots.size()));
 }
 
-template <class F>
-bool contains(const F &f, const F &must_contain)
+/** Some root of `expected` is `r` (an equality can be reversed). */
+bool contains(const Arena& expected, Arena& a, Ref r)
 {
-  F reversed = must_contain;
-  if(must_contain.is_binary() && must_contain.sig() == ZEQ) {
-    reversed = F::make_binary(must_contain.seq(1), ZEQ, must_contain.seq(0));
+  Ref reversed = r;
+  if(a.is_app_of(r, ZEQ) && a.arity(r) == 2) {
+    Ref l = a.child(r, 0);
+    Ref rhs = a.child(r, 1);
+    reversed = a.make(ZEQ, {rhs, l});
   }
-  for (int i = 0; i < f.seq().size(); ++i)
-  {
-    if (f.seq(i) == must_contain || f.seq(i) == reversed)
-    {
+  for(Ref e : expected.roots()) {
+    if(expected.equal(e, a, r) || expected.equal(e, a, reversed)) {
       return true;
     }
   }
   return false;
 }
 
-bool is_PIR_symbol(Sig &sig)
-{
-  return sig == ZADD || sig == ZMUL || is_division(sig) || is_modulo(sig) || sig == ZEQ || sig == ZLEQ || sig == ZMAX || sig == ZMIN;
-}
-
 void test_ternarize(
   std::pair<std::string, std::optional<std::string>> formulas)
 {
-  VarEnv<standard_allocator> env;
-  // Cannot be interpreted in IStore, but after applying Simplifier, it can be interpreted.
-  auto f1 = *parse_flatzinc<standard_allocator>(std::get<0>(formulas));
-  if (f1.seq().size() < 100)
+  Arena a;
+  ASSERT_TRUE(parse_flatzinc<standard_allocator>(std::get<0>(formulas), a));
+  if (a.roots().size() < 100)
   {
     printf("\n Orignal formula : ");
-    f1.print();
+    a.print();
     printf("\n");
   }
+  size_t original_vars = num_quantified_vars(a);
+  size_t original_roots = a.roots().size();
 
   std::chrono::high_resolution_clock::time_point begin = std::chrono::high_resolution_clock::now();
-  auto ternarized = name_temporaries(ternarize(f1));
+  ternarize(a);
   std::chrono::high_resolution_clock::time_point end = std::chrono::high_resolution_clock::now();
-  if (ternarized.seq().size() < 100)
+  name_temporaries(a);
+  if (a.roots().size() < 100)
   {
     printf("Ternarized formula : ");
-    ternarized.print();
+    a.print();
     printf("\n");
   }
 
   printf("Time difference = %ld\n", std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count());
 
-  printf("NB variables original formula : %zu\n", num_quantified_vars(f1));
-  printf("NB constraints original formula : %zu\n", f1.seq().size() - num_quantified_vars(f1));
-  printf("NB variables ternarized formula : %zu\n", num_quantified_vars(ternarized));
-  printf("NB constraints ternarized formula : %zu\n", ternarized.seq().size() - num_quantified_vars(ternarized));
+  printf("NB variables original formula : %zu\n", original_vars);
+  printf("NB constraints original formula : %zu\n", original_roots - original_vars);
+  printf("NB variables ternarized formula : %zu\n", num_quantified_vars(a));
+  printf("NB constraints ternarized formula : %zu\n", a.roots().size() - num_quantified_vars(a));
 
   if (std::get<1>(formulas).has_value())
   {
-    auto f2 = *parse_flatzinc<standard_allocator>(std::get<1>(formulas).value());
-    if (f2.seq().size() < 100)
+    Arena expected;
+    ASSERT_TRUE(parse_flatzinc<standard_allocator>(std::get<1>(formulas).value(), expected));
+    if (expected.roots().size() < 100)
     {
       printf("\n Expected formula : ");
-      f2.print();
+      expected.print();
       printf("\n");
     }
-
-    if (std::get<1>(formulas).has_value())
+    EXPECT_EQ(a.roots().size(), expected.roots().size());
+    for (size_t i = 0; i < a.roots().size(); ++i)
     {
-      EXPECT_EQ(ternarized.seq().size(), f2.seq().size());
-      for (int i = 0; i < ternarized.seq().size(); ++i)
-      {
-        if(!contains(f2, ternarized.seq(i))) {
-          ternarized.seq(i).print(); printf(" not found\n");
-        }
-        EXPECT_TRUE(contains(f2, ternarized.seq(i)));
+      Ref r = a.roots()[i];
+      bool found = contains(expected, a, r);
+      if(!found) {
+        a.print(r); printf(" not found\n");
       }
+      EXPECT_TRUE(found);
     }
   }
   else {
-    EXPECT_TRUE(ternarized.seq().size() > 0); // it is a sequence
+    EXPECT_TRUE(a.roots().size() > 0);
   }
 
-  for (int i = 0; i < ternarized.seq().size(); ++i) {
-    auto f = ternarized.seq(i);
+  for (size_t i = 0; i < a.roots().size(); ++i) {
+    STerm f(a, a.roots()[i]);
     // test the form of the formula
-    if (!::lala::impl::Ternarizer<F, VarEnv<standard_allocator>>::is_extended_ternary_form(f)) {
-      if(!(f.is(F::ESeq)
-        || (f.is(F::Seq) && (f.sig() == MINIMIZE || f.sig() == MAXIMIZE || f.sig() == IN))))
-      {
+    if (!::lala::is_extended_ternary_form(f)) {
+      bool allowed = f.is(STerm::ESeq)
+        || (f.is(STerm::Seq) && (f.sig() == MINIMIZE || f.sig() == MAXIMIZE || f.sig() == IN));
+      if(!allowed) {
         f.print(); printf("\n");
       }
-      EXPECT_TRUE(f.is(F::ESeq)
-        || (f.is(F::Seq) && (f.sig() == MINIMIZE || f.sig() == MAXIMIZE || f.sig() == IN)));
+      EXPECT_TRUE(allowed);
     }
   }
 }

@@ -624,34 +624,32 @@ CUDA NI bool interpret_in(const F& f, const Env& env, B& value, IDiagnostics& di
   }
 }
 
+/* The deinterpretation functions build their formula in a `FormulaArena`, and return its reference. */
+
 /** Deinterpret a bound to the logical constant it holds. */
-template<class F, class VT, class Mem>
-CUDA NI F deinterpret_constant(const LB<VT, Mem>& a) {
-  return F::make_z(a.load());
+template<class FAlloc, class VT, class Mem>
+NI Ref deinterpret_constant(const LB<VT, Mem>& a, FormulaArena<FAlloc>& arena) {
+  return arena.make_int(a.load());
 }
 
-template<class F, class VT, class Mem>
-CUDA NI F deinterpret_constant(const UB<VT, Mem>& a) {
-  return F::make_z(a.load());
+template<class FAlloc, class VT, class Mem>
+NI Ref deinterpret_constant(const UB<VT, Mem>& a, FormulaArena<FAlloc>& arena) {
+  return arena.make_int(a.load());
 }
 
 /** \return \f$ x <op> k \f$ where `<op>` is the order of the bound. `true` is returned when the
  * bound is top, and `false` when it is bot: both are preserved exactly. */
-template<class Env, class B, class Allocator = typename Env::allocator_type>
+template<class Env, class B, class FAlloc>
   requires impl::is_bound<typename B::basic_type>::value
-CUDA NI TFormula<Allocator> deinterpret_in(const B& a, AVar avar, const Env& env, const Allocator& allocator = Allocator()) {
-  using F = TFormula<Allocator>;
+NI Ref deinterpret_in(const B& a, AVar avar, const Env& env, FormulaArena<FAlloc>& arena) {
   if(a.is_top()) {
-    return F::make_true();
+    return Ref::boolean(true);
   }
   else if(a.is_bot()) {
-    return F::make_false();
+    return Ref::boolean(false);
   }
-  return F::make_binary(
-    F::make_lvar(env.name_of(avar)),
-    bound_logic<typename B::basic_type>::sig_order(),
-    deinterpret_constant<F>(a),
-    allocator);
+  Ref k = deinterpret_constant(a, arena);
+  return arena.make(bound_logic<typename B::basic_type>::sig_order(), {Ref::var(env.name_of(avar)), k});
 }
 
 /* --- NBitset --- */
@@ -903,31 +901,29 @@ CUDA NI bool interpret_in(const F& f, const Env& env, ZInterval<VT, Mem>& k, IDi
   }
 }
 
-template<class Env, class VT, class Mem, class Allocator = typename Env::allocator_type>
-CUDA NI TFormula<Allocator> deinterpret_in(const ZInterval<VT, Mem>& a, AVar x, const Env& env, const Allocator& allocator = Allocator()) {
-  using F = TFormula<Allocator>;
+template<class Env, class VT, class Mem, class FAlloc>
+NI Ref deinterpret_in(const ZInterval<VT, Mem>& a, AVar x, const Env& env, FormulaArena<FAlloc>& arena) {
   if(a.is_bot()) {
-    return F::make_false();
+    return Ref::boolean(false);
   }
   if(a.is_top()) {
-    return F::make_true();
+    return Ref::boolean(true);
   }
   if(a.lb().is_top()) {
-    return deinterpret_in(a.ub(), x, env, allocator);
+    return deinterpret_in(a.ub(), x, env, arena);
   }
   else if(a.ub().is_top()) {
-    return deinterpret_in(a.lb(), x, env, allocator);
+    return deinterpret_in(a.lb(), x, env, arena);
   }
-  logic_set<F> logical_set(1, allocator);
-  logical_set[0] = battery::make_tuple(deinterpret_constant<F>(a.lb()), deinterpret_constant<F>(a.ub()));
-  return F::make_binary(F::make_lvar(env.name_of(x)), IN, F::make_set(std::move(logical_set)), allocator);
+  Ref set = arena.make_set({deinterpret_constant(a.lb(), arena), deinterpret_constant(a.ub(), arena)});
+  return arena.make(IN, {Ref::var(env.name_of(x)), set});
 }
 
 /** Deinterpret the interval to a logical constant, taken from the lower bound.
  * It is up to the caller to check that the interval is a singleton. */
-template<class F, class VT, class Mem>
-CUDA NI F deinterpret_constant(const ZInterval<VT, Mem>& a) {
-  return deinterpret_constant<F>(a.lb());
+template<class FAlloc, class VT, class Mem>
+NI Ref deinterpret_constant(const ZInterval<VT, Mem>& a, FormulaArena<FAlloc>& arena) {
+  return deinterpret_constant(a.lb(), arena);
 }
 
 /* ------------------------------------------------------------------------------------------- *
@@ -1243,55 +1239,53 @@ CUDA NI bool interpret_ask_in(const Typed<VStore<U, Alloc>>& store, const F& f, 
 }
 
 namespace impl {
-  template<class U2, class Env, class Allocator2, class U, class Alloc>
-  CUDA TFormula<typename Env::allocator_type> deinterpret_var_store(const Typed<VStore<U, Alloc>>& store,
-    AVar avar, const U2& dom, const Env& env, const Allocator2& allocator)
+  template<class U2, class Env, class FAlloc, class U, class Alloc>
+  NI Ref deinterpret_var_store(const Typed<VStore<U, Alloc>>& store,
+    AVar avar, const U2& dom, const Env& env, FormulaArena<FAlloc>& arena)
   {
-    return deinterpret_in(dom, avar, env, allocator);
+    return deinterpret_in(dom, avar, env, arena);
   }
 
   /** Deinterpret an element `vd` of the intermediate representation of a store (the index `-1` represents `false`). */
-  template<class VarDom, class Env, class Allocator2, class U, class Alloc>
-  CUDA TFormula<typename Env::allocator_type> deinterpret_var_dom_store(const Typed<VStore<U, Alloc>>& store,
-    const VarDom& vd, const Env& env, const Allocator2& allocator)
+  template<class VarDom, class Env, class FAlloc, class U, class Alloc>
+  NI Ref deinterpret_var_dom_store(const Typed<VStore<U, Alloc>>& store,
+    const VarDom& vd, const Env& env, FormulaArena<FAlloc>& arena)
   {
     if(vd.idx == -1) {
-      return TFormula<typename Env::allocator_type>::make_false();
+      return Ref::boolean(false);
     }
-    return deinterpret_var_store(store, AVar(store.aty(), vd.idx), vd.dom, env, allocator);
+    return deinterpret_var_store(store, AVar(store.aty(), vd.idx), vd.dom, env, arena);
   }
 }
 
-template<class Env, class U, class Alloc, class Allocator2 = typename Env::allocator_type>
-CUDA NI TFormula<Allocator2> deinterpret_in(const Typed<VStore<U, Alloc>>& store, const Env& env, const Allocator2& allocator = Allocator2()) {
-  using F = TFormula<Allocator2>;
+template<class Env, class U, class Alloc, class FAlloc>
+NI Ref deinterpret_in(const Typed<VStore<U, Alloc>>& store, const Env& env, FormulaArena<FAlloc>& arena) {
   if(store->vars() == 0) {
-    return store->is_bot() ? F::make_false() : F::make_true();
+    return Ref::boolean(!store->is_bot());
   }
-  typename F::Sequence seq{allocator};
+  battery::vector<Ref, FAlloc> seq(arena.get_allocator());
   for(int i = 0; i < store->vars(); ++i) {
     AVar v(store.aty(), i);
-    seq.push_back(F::make_exists(env.name_of(v), env.sort_of(v)));
-    seq.push_back(impl::deinterpret_var_store(store, v, (*store)[i], env, allocator));
+    seq.push_back(arena.make_exists(env.name_of(v), env.sort_of(v)));
+    seq.push_back(impl::deinterpret_var_store(store, v, (*store)[i], env, arena));
   }
-  return F::make_nary(AND, std::move(seq));
+  return arena.make(AND, battery::span<const Ref>(seq.data(), seq.size()));
 }
 
-template<class I, class Env, class U, class Alloc, class Allocator2 = typename Env::allocator_type>
-CUDA NI TFormula<Allocator2> deinterpret_in(const Typed<VStore<U, Alloc>>& store, const I& intermediate, const Env& env, const Allocator2& allocator = Allocator2()) {
-  using F = TFormula<Allocator2>;
+template<class I, class Env, class U, class Alloc, class FAlloc>
+NI Ref deinterpret_in(const Typed<VStore<U, Alloc>>& store, const I& intermediate, const Env& env, FormulaArena<FAlloc>& arena) {
   if(intermediate.size() == 0) {
-    return F::make_true();
+    return Ref::boolean(true);
   }
   else if(intermediate.size() == 1) {
-    return impl::deinterpret_var_dom_store(store, intermediate[0], env, allocator);
+    return impl::deinterpret_var_dom_store(store, intermediate[0], env, arena);
   }
   else {
-    typename F::Sequence seq{allocator};
+    battery::vector<Ref, FAlloc> seq(arena.get_allocator());
     for(int i = 0; i < intermediate.size(); ++i) {
-      seq.push_back(impl::deinterpret_var_dom_store(store, intermediate[i], env, allocator));
+      seq.push_back(impl::deinterpret_var_dom_store(store, intermediate[i], env, arena));
     }
-    return F::make_nary(AND, std::move(seq));
+    return arena.make(AND, battery::span<const Ref>(seq.data(), seq.size()));
   }
 }
 
@@ -1373,47 +1367,45 @@ CUDA NI bool interpret_ask_in(const Typed<PIR<A, Alloc>>& pir, const F& f, const
 }
 
 namespace impl {
-  template<class Env, class Allocator2, class A, class Alloc>
-  CUDA NI TFormula<Allocator2> deinterpret_bytecode(const Typed<PIR<A, Alloc>>& pir, bytecode_type bytecode, const Env& env, Allocator2 allocator) {
-    using F = TFormula<Allocator2>;
+  template<class Env, class FAlloc, class A, class Alloc>
+  NI Ref deinterpret_bytecode(const Typed<PIR<A, Alloc>>& pir, bytecode_type bytecode, const Env& env, FormulaArena<FAlloc>& arena) {
     AType sub_aty = pir.types.sub.aty;
-    auto X = F::make_lvar(env.name_of(AVar(sub_aty, bytecode.x)));
-    auto Y = F::make_lvar(env.name_of(AVar(sub_aty, bytecode.y)));
-    auto Z = F::make_lvar(env.name_of(AVar(sub_aty, bytecode.z)));
-    return F::make_binary(X, ZEQ, F::make_binary(Y, bytecode.op, Z, allocator), allocator);
+    Ref X = Ref::var(env.name_of(AVar(sub_aty, bytecode.x)));
+    Ref Y = Ref::var(env.name_of(AVar(sub_aty, bytecode.y)));
+    Ref Z = Ref::var(env.name_of(AVar(sub_aty, bytecode.z)));
+    Ref rhs = arena.make(bytecode.op, {Y, Z});
+    return arena.make(ZEQ, {X, rhs});
   }
 }
 
-template<class Env, class A, class Alloc, class Allocator2 = typename Env::allocator_type>
-CUDA NI TFormula<Allocator2> deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const Env& env, bool remove_entailed, size_t& num_entailed, Allocator2 allocator = Allocator2()) {
-  using F = TFormula<Allocator2>;
-  typename F::Sequence seq{allocator};
-  seq.push_back(deinterpret_in(typed(*pir->subdomain(), pir.types.sub), env, allocator));
+template<class Env, class A, class Alloc, class FAlloc>
+NI Ref deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const Env& env, bool remove_entailed, size_t& num_entailed, FormulaArena<FAlloc>& arena) {
+  battery::vector<Ref, FAlloc> seq(arena.get_allocator());
+  seq.push_back(deinterpret_in(typed(*pir->subdomain(), pir.types.sub), env, arena));
   for(int i = 0; i < pir->num_deductions(); ++i) {
     if(remove_entailed && pir->ask(i)) {
       num_entailed++;
       continue;
     }
-    seq.push_back(impl::deinterpret_bytecode(pir, pir->load_deduce(i), env, allocator));
+    seq.push_back(impl::deinterpret_bytecode(pir, pir->load_deduce(i), env, arena));
   }
-  return F::make_nary(AND, std::move(seq));
+  return arena.make(AND, battery::span<const Ref>(seq.data(), seq.size()));
 }
 
-template<class Env, class A, class Alloc, class Allocator2 = typename Env::allocator_type>
-CUDA NI TFormula<Allocator2> deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const Env& env, Allocator2 allocator = Allocator2()) {
+template<class Env, class A, class Alloc, class FAlloc>
+NI Ref deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const Env& env, FormulaArena<FAlloc>& arena) {
   size_t num_entailed = 0;
-  return deinterpret_in(pir, env, false, num_entailed, allocator);
+  return deinterpret_in(pir, env, false, num_entailed, arena);
 }
 
-template<class I, class Env, class A, class Alloc, class Allocator2 = typename Env::allocator_type>
-CUDA NI TFormula<Allocator2> deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const I& intermediate, const Env& env, Allocator2 allocator = Allocator2()) {
-  using F = TFormula<Allocator2>;
-  typename F::Sequence seq{allocator};
-  seq.push_back(deinterpret_in(typed(*pir->subdomain(), pir.types.sub), intermediate.sub_value, env, allocator));
+template<class I, class Env, class A, class Alloc, class FAlloc>
+NI Ref deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const I& intermediate, const Env& env, FormulaArena<FAlloc>& arena) {
+  battery::vector<Ref, FAlloc> seq(arena.get_allocator());
+  seq.push_back(deinterpret_in(typed(*pir->subdomain(), pir.types.sub), intermediate.sub_value, env, arena));
   for(int i = 0; i < intermediate.bytecodes.size(); ++i) {
-    seq.push_back(impl::deinterpret_bytecode(pir, intermediate.bytecodes[i], env, allocator));
+    seq.push_back(impl::deinterpret_bytecode(pir, intermediate.bytecodes[i], env, arena));
   }
-  return F::make_nary(AND, std::move(seq));
+  return arena.make(AND, battery::span<const Ref>(seq.data(), seq.size()));
 }
 
 } // namespace lala

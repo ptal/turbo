@@ -15,7 +15,6 @@ using namespace lala;
 using namespace battery;
 namespace fs = std::filesystem;
 
-using F = TFormula<standard_allocator>;
 using Arena = FormulaArena<standard_allocator>;
 
 namespace {
@@ -32,37 +31,29 @@ namespace {
     return files;
   }
 
-  /** The roots of an arena do not distinguish a conjunction with a single conjunct from the conjunct itself. */
-  F as_roots(const F& f) {
-    if(f.is(F::Seq) && f.sig() == AND && f.seq().size() == 1) {
-      return f.seq(0);
+  /** `compact` keeps the formula (the roots and everything they reach), and does not make the arena larger. */
+  void expect_compact_preserves(const Arena& arena, const char* stage, const std::string& file) {
+    Arena compacted = arena;
+    compacted.compact();
+    ASSERT_EQ(compacted.roots().size(), arena.roots().size()) << stage << " " << file;
+    for(size_t i = 0; i < arena.roots().size(); ++i) {
+      EXPECT_TRUE(arena.equal(arena.roots()[i], compacted, compacted.roots()[i])) << stage << " " << file << " root " << i;
     }
-    if(f.is(F::Seq) && f.sig() == AND && f.seq().size() == 0) {
-      return F::make_true();
-    }
-    return f;
-  }
-
-  void expect_round_trip(const F& f, const char* stage, const std::string& file) {
-    Arena arena;
-    roots_from_tformula(f, arena);
-    EXPECT_EQ(to_tformula(arena), as_roots(f)) << stage << " " << file;
-    arena.compact();
-    EXPECT_EQ(to_tformula(arena), as_roots(f)) << stage << " (after compact) " << file;
+    EXPECT_LE(compacted.bytes(), arena.bytes()) << stage << " " << file;
   }
 }
 
-/** Each stage of the preprocessing of the instances (parsing, `eval`, ternarization) converts to a `FormulaArena` and back without loss. */
-TEST(FormulaArena, RoundTripOnInstances) {
+/** After each in-place stage of the preprocessing of the instances (parsing, `eval`, ternarization), `compact` keeps the formula. */
+TEST(FormulaArena, CompactOnInstances) {
   auto files = must_pass_instances();
   ASSERT_FALSE(files.empty());
   for(const auto& file : files) {
-    auto f = parse_flatzinc<standard_allocator>(file);
-    ASSERT_TRUE(f) << file;
-    expect_round_trip(*f, "parsed", file);
-    F e = eval(*f);
-    expect_round_trip(e, "eval", file);
-    F t = ternarize(e, VarEnv<standard_allocator>(), {0, 1, 2});
-    expect_round_trip(t, "ternarized", file);
+    Arena arena;
+    ASSERT_TRUE(parse_flatzinc<standard_allocator>(file, arena)) << file;
+    expect_compact_preserves(arena, "parsed", file);
+    eval(arena);
+    expect_compact_preserves(arena, "eval", file);
+    ternarize(arena, VarEnv<standard_allocator>(), {0, 1, 2});
+    expect_compact_preserves(arena, "ternarized", file);
   }
 }

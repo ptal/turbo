@@ -160,8 +160,6 @@ struct AbstractDomains {
 
   using this_type = AbstractDomains<Universe, BasicAllocator, PropAllocator, StoreAllocator>;
 
-  using F = TFormula<basic_allocator_type>;
-
   struct tag_copy_cons{};
   struct tag_gpu_block_copy{};
 
@@ -327,7 +325,8 @@ public:
     }
     if(config.print_ast) {
       printf("%% Interpreted AST:\n");
-      deinterpret_in(typed(*iprop, iprop_types), env).print();
+      Arena interpreted(basic_allocator);
+      interpreted.print(deinterpret_in(typed(*iprop, iprop_types), env, interpreted), true);
       printf("\n");
     }
     if(config.verbose_solving) {
