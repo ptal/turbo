@@ -355,7 +355,6 @@ public:
     return true;
   }
 
-  using FormulaPtr = battery::shared_ptr<TFormula<basic_allocator_type>, basic_allocator_type>;
   using Arena = FormulaArena<basic_allocator_type>;
 
   /** Parse a constraint network in the FlatZinc, XCSP3 or TCN format into `arena` (the conjunction of its roots).
@@ -368,11 +367,7 @@ public:
     }
 #ifdef WITH_XCSP3PARSER
     else if(config.input_format() == InputFormat::XCSP3) {
-      FormulaPtr f = parse_xcsp3(config.problem_path.data(), solver_output);
-      if(f) {
-        roots_from_tformula(*f, arena);
-        parsed = true;
-      }
+      parsed = parse_xcsp3(std::string(config.problem_path.data()), arena, solver_output);
     }
 #endif
     else if(config.input_format() == InputFormat::TCN) {
