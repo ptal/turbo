@@ -83,18 +83,20 @@ public:
   CUDA NI IDiagnostics(): fatal(false), aty(-2) {}   // -2 is a special value indicating it is a top-level diagnostics.
 
   // If fatal is false, it is considered as a warning.
-  template <class F2>
+  /** The formula that could not be interpreted is the term `uninterpretable_formula` of `arena` (it is copied). */
+  template <class FAlloc>
   CUDA NI IDiagnostics(bool fatal,
     battery::string<allocator_type> ad_name,
     battery::string<allocator_type> description,
-    const F2& uninterpretable_formula,
+    const FormulaArena<FAlloc>& arena,
+    Ref uninterpretable_formula,
     AType aty = UNTYPED)
    : fatal(fatal),
      ad_name(std::move(ad_name)),
      description(std::move(description)),
      aty(aty)
   {
-    this->uninterpretable_formula.push_root(copy_into(uninterpretable_formula, this->uninterpretable_formula), false);
+    this->uninterpretable_formula.push_root(this->uninterpretable_formula.copy_from(arena, uninterpretable_formula), false);
   }
 
   CUDA NI this_type& add_suberror(IDiagnostics&& suberror) {
@@ -183,12 +185,12 @@ public:
 
 #define INTERPRETATION_ERROR(MSG) \
   if constexpr(diagnose) { \
-    diagnostics.add_suberror(IDiagnostics(true, name, (MSG), f)); \
+    diagnostics.add_suberror(IDiagnostics(true, name, (MSG), arena, f)); \
   }
 
 #define INTERPRETATION_WARNING(MSG) \
   if constexpr(diagnose) { \
-    diagnostics.add_suberror(IDiagnostics(false, name, (MSG), f)); \
+    diagnostics.add_suberror(IDiagnostics(false, name, (MSG), arena, f)); \
   }
 
 #define RETURN_INTERPRETATION_ERROR(MSG) \
@@ -206,7 +208,7 @@ public:
 #define CALL_WITH_ERROR_CONTEXT_WITH_MERGE(MSG, CALL, MERGE) \
   size_t error_context = 0; \
   if constexpr(diagnose) { \
-    diagnostics.add_suberror(IDiagnostics(false, name, (MSG), f)); \
+    diagnostics.add_suberror(IDiagnostics(false, name, (MSG), arena, f)); \
     error_context = diagnostics.num_suberrors(); \
   } \
   bool res = CALL; \
@@ -223,35 +225,35 @@ public:
  * 2. Environment
  * ------------------------------------------------------------------------------------------- */
 
-/** A string in the allocator of the formula `F`, used to build diagnostics messages. */
-template <class F> using fstring = battery::string<typename F::allocator_type>;
+/** A string in the allocator `FAlloc` of the formula's arena, used to build diagnostics messages. */
+template <class FAlloc> using fstring = battery::string<FAlloc>;
 
 /** Interpret an existential quantifier in `env` as a variable of the abstract element typed `aty`, and return the abstract variable created.
  * Variable redeclaration does not lead to an error, instead the abstract type of the variable is
  * added to the abstract variables list (`avars`) of the variable. */
-template <bool diagnose = false, class F, class Alloc>
-CUDA NI bool interpret_existential_in(const F& f, VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
+template <bool diagnose = false, class FAlloc, class Alloc>
+CUDA NI bool interpret_existential_in(const FormulaArena<FAlloc>& arena, Ref f, VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
   const char* name = "VarEnv";
-  const auto vname = battery::get<0>(f.exists());
+  const auto vname = battery::get<0>(arena.exists(f));
   if(aty == UNTYPED) {
-    RETURN_INTERPRETATION_ERROR("Untyped abstract type: variable `" + fstring<F>(vname.to_string().c_str()) + "` has no abstract type.");
+    RETURN_INTERPRETATION_ERROR("Untyped abstract type: variable `" + fstring<FAlloc>(vname.to_string().c_str()) + "` has no abstract type.");
   }
   auto var = env.variable_of(vname);
   if(var.has_value()) {
-    if(var->get().sort != battery::get<1>(f.exists())) {
-      RETURN_INTERPRETATION_ERROR("Invalid redeclaration with different sort: variable `" + fstring<F>(vname.to_string().c_str()) + "` has already been declared and the sort does not coincide.");
+    if(var->get().sort != battery::get<1>(arena.exists(f))) {
+      RETURN_INTERPRETATION_ERROR("Invalid redeclaration with different sort: variable `" + fstring<FAlloc>(vname.to_string().c_str()) + "` has already been declared and the sort does not coincide.");
     }
   }
-  avar = env.extends_vars(aty, vname, battery::get<1>(f.exists()));
+  avar = env.extends_vars(aty, vname, battery::get<1>(arena.exists(f)));
   return true;
 }
 
 /** Interpret an occurrence of a logical variable in `env` as its abstract variable in the abstract element typed `aty`.
  * If `aty` is `UNTYPED`, the first abstract variable declared is taken as a representative. */
-template <bool diagnose = false, class F, class Alloc>
-CUDA NI bool interpret_lv_in(const F& f, const VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
+template <bool diagnose = false, class FAlloc, class Alloc>
+CUDA NI bool interpret_lv_in(const FormulaArena<FAlloc>& arena, Ref f, const VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
   const char* name = "VarEnv";
-  const auto& vname = f.lv();
+  const auto& vname = f.var();
   auto var = env.variable_of(vname);
   if(var.has_value()) {
     if(aty != UNTYPED) {
@@ -261,7 +263,7 @@ CUDA NI bool interpret_lv_in(const F& f, const VarEnv<Alloc>& env, AType aty, AV
         return true;
       }
       else {
-        RETURN_INTERPRETATION_ERROR("Variable `" + fstring<F>(vname.to_string().c_str()) + "` has not been declared in the abstract domain `" + fstring<F>::from_int(aty) + "`.");
+        RETURN_INTERPRETATION_ERROR("Variable `" + fstring<FAlloc>(vname.to_string().c_str()) + "` has not been declared in the abstract domain `" + fstring<FAlloc>::from_int(aty) + "`.");
       }
     }
     else {
@@ -271,7 +273,7 @@ CUDA NI bool interpret_lv_in(const F& f, const VarEnv<Alloc>& env, AType aty, AV
     }
   }
   else {
-    RETURN_INTERPRETATION_ERROR("Undeclared variable `" + fstring<F>(vname.to_string().c_str()) + "`.");
+    RETURN_INTERPRETATION_ERROR("Undeclared variable `" + fstring<FAlloc>(vname.to_string().c_str()) + "`.");
   }
 }
 
@@ -280,14 +282,14 @@ CUDA NI bool interpret_lv_in(const F& f, const VarEnv<Alloc>& env, AType aty, AV
  *    - Variable occurrence (see `interpret_lv_in` for `aty == UNTYPED`).
  * It returns an abstract variable (`AVar`) corresponding to the variable created (existential) or
  * already present (occurrence). */
-template <bool diagnose = false, class F, class Alloc>
-CUDA NI bool interpret_in(const F& f, VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
+template <bool diagnose = false, class FAlloc, class Alloc>
+CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Ref f, VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
   const char* name = "VarEnv";
-  if(f.is(F::E)) {
-    return interpret_existential_in<diagnose>(f, env, aty, avar, diagnostics);
+  if(arena.is_exists(f)) {
+    return interpret_existential_in<diagnose>(arena, f, env, aty, avar, diagnostics);
   }
-  else if(f.is(F::LV)) {
-    return interpret_lv_in<diagnose>(f, env, aty, avar, diagnostics);
+  else if(f.is_var()) {
+    return interpret_lv_in<diagnose>(arena, f, env, aty, avar, diagnostics);
   }
   else {
     RETURN_INTERPRETATION_ERROR("Unsupported formula: `VarEnv` can only interpret quantifiers and occurrences of variables.");
@@ -295,11 +297,11 @@ CUDA NI bool interpret_in(const F& f, VarEnv<Alloc>& env, AType aty, AVar& avar,
 }
 
 /** Interpret an occurrence of a variable as an abstract variable of the abstract element typed `aty`. */
-template <bool diagnose = false, class F, class Alloc>
-CUDA NI bool interpret_var_in(const F& f, const VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
+template <bool diagnose = false, class FAlloc, class Alloc>
+CUDA NI bool interpret_var_in(const FormulaArena<FAlloc>& arena, Ref f, const VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
   const char* name = "VarEnv";
-  if(f.is(F::LV)) {
-    return interpret_lv_in<diagnose>(f, env, aty, avar, diagnostics);
+  if(f.is_var()) {
+    return interpret_lv_in<diagnose>(arena, f, env, aty, avar, diagnostics);
   }
   else {
     RETURN_INTERPRETATION_ERROR("Unsupported formula: expected an occurrence of a variable.");
@@ -467,28 +469,28 @@ namespace impl {
   /** Interpret an integer, Boolean or real constant into the value of a bound.
    * A real constant is rounded towards the bound so that the interpretation is an
    * over-approximation when telling, and an under-approximation when asking. */
-  template<bool diagnose, bool is_tell, class B, class F>
-  CUDA NI bool interpret_bound_constant(const F& f, typename B::value_type& k, IDiagnostics& diagnostics) {
+  template<bool diagnose, bool is_tell, class B, class FAlloc>
+  CUDA NI bool interpret_bound_constant(const FormulaArena<FAlloc>& arena, Ref f, typename B::value_type& k, IDiagnostics& diagnostics) {
     using VT = typename B::value_type;
     constexpr bool is_lb = bound_logic<B>::is_lower_bound;
     const char* name = B::name;
-    if(f.is(F::Z)) {
-      auto z = f.z();
+    if(arena.is_int(f)) {
+      auto z = arena.int_value(f);
       if(z == B::bot().load() || z == B::top().load()) {
         RETURN_INTERPRETATION_ERROR("Constant of sort `Int` with the minimal or maximal representable value of the underlying integer type. We use those values to model negative and positive infinities. Example: Suppose we use a byte type, `x >= 256` is interpreted as `x >= INF` which is always false and thus is different from the intended constraint.");
       }
       k = static_cast<VT>(z);
       return true;
     }
-    else if(f.is(F::B)) {
-      k = f.b() ? VT{1} : VT{0};
+    else if(f.is_bool()) {
+      k = f.boolean() ? VT{1} : VT{0};
       return true;
     }
-    else if(f.is(F::R)) {
+    else if(arena.is_real(f)) {
       // A lower bound rounds up when telling (`x >= [l..u]` is entailed only from `u`), and an
       // upper bound rounds down; asking is the dual.
       constexpr bool round_up = (is_lb == is_tell);
-      auto r = round_up ? battery::get<1>(f.r()) : battery::get<0>(f.r());
+      auto r = round_up ? battery::get<1>(arena.real(f)) : battery::get<0>(arena.real(f));
       k = round_up ? battery::ru_cast<VT>(r) : battery::rd_cast<VT>(r);
       return true;
     }
@@ -496,50 +498,50 @@ namespace impl {
   }
 
   /** Interpret a formula of the form `x <sig> k` in a bound. */
-  template<bool diagnose, bool is_tell, class B, class F>
-  CUDA NI bool interpret_bound_x_op_k(const F& f, B& bound, IDiagnostics& diagnostics) {
+  template<bool diagnose, bool is_tell, class B, class FAlloc>
+  CUDA NI bool interpret_bound_x_op_k(const FormulaArena<FAlloc>& arena, Ref f, B& bound, IDiagnostics& diagnostics) {
     using VT = typename B::value_type;
     using logic = bound_logic<typename B::basic_type>;
     const char* name = B::name;
     VT k;
-    if(!interpret_bound_constant<diagnose, is_tell, typename B::basic_type>(f.seq(1), k, diagnostics)) {
+    if(!interpret_bound_constant<diagnose, is_tell, typename B::basic_type>(arena, arena.child(f, 1), k, diagnostics)) {
       return false;
     }
     if constexpr(is_tell) {
-      if(f.op() == sig::ZEQ || f.op() == logic::sig_order()) {  // e.g., x <= 4 or x >= 4
+      if(arena.op(f) == sig::ZEQ || arena.op(f) == logic::sig_order()) {  // e.g., x <= 4 or x >= 4
         bound.meet(typename B::basic_type(k));
       }
-      else if(f.op() == logic::sig_strict_order()) {  // e.g., x < 4 or x > 4
+      else if(arena.op(f) == logic::sig_strict_order()) {  // e.g., x < 4 or x > 4
         bound.meet(typename B::basic_type(logic::strict(k)));
       }
       else {
-        RETURN_INTERPRETATION_ERROR("The symbol `" + fstring<F>(string_of_sig(f.op())) + "` is not supported in the tell language of this universe.");
+        RETURN_INTERPRETATION_ERROR("The symbol `" + fstring<FAlloc>(string_of_sig(arena.op(f))) + "` is not supported in the tell language of this universe.");
       }
     }
     else {
-      if(f.op() == logic::sig_order()) {
+      if(arena.op(f) == logic::sig_order()) {
         bound.meet(typename B::basic_type(k));
       }
-      else if(f.op() == sig::ZNEQ || f.op() == logic::sig_strict_order()) {
+      else if(arena.op(f) == sig::ZNEQ || arena.op(f) == logic::sig_strict_order()) {
         bound.meet(typename B::basic_type(logic::strict(k)));
       }
       else {
-        RETURN_INTERPRETATION_ERROR("The symbol `" + fstring<F>(string_of_sig(f.op())) + "` is not supported in the ask language of this universe.");
+        RETURN_INTERPRETATION_ERROR("The symbol `" + fstring<FAlloc>(string_of_sig(arena.op(f))) + "` is not supported in the ask language of this universe.");
       }
     }
     return true;
   }
 
   /** Interpret `x in S` in a bound: the bound of the union of the elements of `S`. */
-  template<bool diagnose, class B, class F>
-  CUDA NI bool interpret_bound_set(const F& f, B& tell, IDiagnostics& diagnostics) {
+  template<bool diagnose, class B, class FAlloc>
+  CUDA NI bool interpret_bound_set(const FormulaArena<FAlloc>& arena, Ref f, B& tell, IDiagnostics& diagnostics) {
     using VT = typename B::value_type;
     using basic_type = typename B::basic_type;
     const char* name = B::name;
-    if(!f.seq(1).is(F::S)) {
+    if(!arena.is_set(arena.child(f, 1))) {
       RETURN_INTERPRETATION_ERROR("The constant `S` in a constraint `x in S` must be a set.");
     }
-    const auto& set = f.seq(1).s();
+    const auto& set = arena.set_intervals(arena.child(f, 1));
     if(set.size() == 0) {
       tell.meet_bot();
       return true;
@@ -548,7 +550,7 @@ namespace impl {
     basic_type join_s = basic_type::bot();
     for(int i = 0; i < set.size(); ++i) {
       VT element;
-      if(!interpret_bound_constant<diagnose, true, basic_type>(battery::get<bound_index>(set[i]), element, diagnostics)) {
+      if(!interpret_bound_constant<diagnose, true, basic_type>(arena, battery::get<bound_index>(set[i]), element, diagnostics)) {
         return false;
       }
       join_s.join(basic_type(element));
@@ -559,17 +561,17 @@ namespace impl {
 
   /** A bound interprets `var int: x` as its top element. A Boolean variable is only
    * interpretable by an interval, which can represent the domain `[0..1]`. */
-  template<bool diagnose, class B, class F>
-  CUDA NI bool interpret_bound_type(const F& f, B& tell, IDiagnostics& diagnostics) {
+  template<bool diagnose, class B, class FAlloc>
+  CUDA NI bool interpret_bound_type(const FormulaArena<FAlloc>& arena, Ref f, B& tell, IDiagnostics& diagnostics) {
     const char* name = B::name;
-    assert(f.is(F::E));
-    const auto sort = battery::get<1>(f.exists());
+    assert(arena.is_exists(f));
+    const auto sort = battery::get<1>(arena.exists(f));
     if(sort.is_int()) {
       return true;   // `top()` is the initial value, nothing to meet.
     }
     else {
-      const auto vname = battery::get<0>(f.exists());
-      RETURN_INTERPRETATION_ERROR("The type of `" + fstring<F>(vname.to_string().c_str()) + "` can only be `Int`.")
+      const auto vname = battery::get<0>(arena.exists(f));
+      RETURN_INTERPRETATION_ERROR("The type of `" + fstring<FAlloc>(vname.to_string().c_str()) + "` can only be `Int`.")
     }
   }
 
@@ -581,19 +583,19 @@ namespace impl {
 /** Expects a predicate of the form `x <op> k` where `x` is any variable's name and `k` a constant.
  * The symbol `<op>` is expected to be the order of the bound, its strict order, `=` or `in`.
  * An existential quantifier is interpreted as the top element. */
-template<bool diagnose = false, class F, class Env, class B>
+template<bool diagnose = false, class FAlloc, class Env, class B>
   requires impl::is_bound<typename B::basic_type>::value
-CUDA NI bool interpret_tell_in(const F& f, const Env&, B& tell, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Ref f, const Env&, B& tell, IDiagnostics& diagnostics) {
   const char* name = B::name;
-  if(f.is(F::E)) {
-    return impl::interpret_bound_type<diagnose>(f, tell, diagnostics);
+  if(arena.is_exists(f)) {
+    return impl::interpret_bound_type<diagnose>(arena, f, tell, diagnostics);
   }
-  else if(f.is_binary() && f.seq(0).is_variable() && f.seq(1).is_constant()) {
-    if(f.op() == sig::IN) {
-      return impl::interpret_bound_set<diagnose>(f, tell, diagnostics);
+  else if(arena.is_binary(f) && arena.child(f, 0).is_var() && arena.is_constant(arena.child(f, 1))) {
+    if(arena.op(f) == sig::IN) {
+      return impl::interpret_bound_set<diagnose>(arena, f, tell, diagnostics);
     }
     else {
-      return impl::interpret_bound_x_op_k<diagnose, true>(f, tell, diagnostics);
+      return impl::interpret_bound_x_op_k<diagnose, true>(arena, f, tell, diagnostics);
     }
   }
   else {
@@ -601,26 +603,26 @@ CUDA NI bool interpret_tell_in(const F& f, const Env&, B& tell, IDiagnostics& di
   }
 }
 
-template<bool diagnose = false, class F, class Env, class B>
+template<bool diagnose = false, class FAlloc, class Env, class B>
   requires impl::is_bound<typename B::basic_type>::value
-CUDA NI bool interpret_ask_in(const F& f, const Env&, B& ask, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Ref f, const Env&, B& ask, IDiagnostics& diagnostics) {
   const char* name = B::name;
-  if(f.is_binary() && f.seq(0).is_variable() && f.seq(1).is_constant()) {
-    return impl::interpret_bound_x_op_k<diagnose, false>(f, ask, diagnostics);
+  if(arena.is_binary(f) && arena.child(f, 0).is_var() && arena.is_constant(arena.child(f, 1))) {
+    return impl::interpret_bound_x_op_k<diagnose, false>(arena, f, ask, diagnostics);
   }
   else {
     RETURN_INTERPRETATION_ERROR("Only binary formulas of the form `x <sig> k` where x is a variable and k is a constant are supported.");
   }
 }
 
-template<IKind kind, bool diagnose = false, class F, class Env, class B>
+template<IKind kind, bool diagnose = false, class FAlloc, class Env, class B>
   requires impl::is_bound<typename B::basic_type>::value
-CUDA NI bool interpret_in(const F& f, const Env& env, B& value, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, B& value, IDiagnostics& diagnostics) {
   if constexpr(kind == IKind::TELL) {
-    return interpret_tell_in<diagnose>(f, env, value, diagnostics);
+    return interpret_tell_in<diagnose>(arena, f, env, value, diagnostics);
   }
   else {
-    return interpret_ask_in<diagnose>(f, env, value, diagnostics);
+    return interpret_ask_in<diagnose>(arena, f, env, value, diagnostics);
   }
 }
 
@@ -655,11 +657,11 @@ NI Ref deinterpret_in(const B& a, AVar avar, const Env& env, FormulaArena<FAlloc
 /* --- NBitset --- */
 
 namespace impl {
-  template<bool diagnose, class F, size_t N, class Mem, class T>
-  CUDA NI bool interpret_existential_bitset(const F& f, NBitset<N, Mem, T>& k, IDiagnostics& diagnostics) {
+  template<bool diagnose, class FAlloc, size_t N, class Mem, class T>
+  CUDA NI bool interpret_existential_bitset(const FormulaArena<FAlloc>& arena, Ref f, NBitset<N, Mem, T>& k, IDiagnostics& diagnostics) {
     using basic_type = typename NBitset<N, Mem, T>::basic_type;
     const char* name = NBitset<N, Mem, T>::name;
-    const auto sort = battery::get<1>(f.exists());
+    const auto sort = battery::get<1>(arena.exists(f));
     if(sort.is_int()) {
       return true;
     }
@@ -668,28 +670,28 @@ namespace impl {
       return true;
     }
     else {
-      const auto vname = battery::get<0>(f.exists());
-      RETURN_INTERPRETATION_ERROR(("NBitset only supports variables of type `Int` or `Bool`, but `" + fstring<F>(vname.to_string().c_str()) + "` has another sort."));
+      const auto vname = battery::get<0>(arena.exists(f));
+      RETURN_INTERPRETATION_ERROR(("NBitset only supports variables of type `Int` or `Bool`, but `" + fstring<FAlloc>(vname.to_string().c_str()) + "` has another sort."));
     }
   }
 
-  template<bool diagnose, bool negated, class F, size_t N, class Mem, class T>
-  CUDA NI bool interpret_tell_set_bitset(const F& f, const F& k, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
+  template<bool diagnose, bool negated, class FAlloc, size_t N, class Mem, class T>
+  CUDA NI bool interpret_tell_set_bitset(const FormulaArena<FAlloc>& arena, Ref f, Ref k, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
     using A = NBitset<N, Mem, T>;
     using basic_type = typename A::basic_type;
     const char* name = A::name;
-    using sort_type = Sort<typename F::allocator_type>;
-    std::optional<sort_type> sort = f.seq(1).sort();
+    using sort_type = Sort<FAlloc>;
+    std::optional<sort_type> sort = arena.sort(arena.child(f, 1));
     if(sort.has_value() &&
        (sort.value() == sort_type(sort_type::Set, sort_type(sort_type::Int))
      || sort.value() == sort_type(sort_type::Set, sort_type(sort_type::Bool))))
     {
-      const auto& set = f.seq(1).s();
+      const auto& set = arena.set_intervals(arena.child(f, 1));
       basic_type join_s = basic_type::bot();
       bool over_appx = false;
       for(int i = 0; i < set.size(); ++i) {
-        int l = battery::get<0>(set[i]).to_z();
-        int u = battery::get<1>(set[i]).to_z();
+        int l = arena.to_z(battery::get<0>(set[i]));
+        int u = arena.to_z(battery::get<1>(set[i]));
         join_s.join(basic_type(l, u));
         if(l < 0 || u >= A::capacity() - 2) {
           over_appx = true;
@@ -712,16 +714,16 @@ namespace impl {
     }
   }
 
-  template<bool diagnose, class F, size_t N, class Mem, class T>
-  CUDA NI bool interpret_tell_x_op_k_bitset(const F& f, logic_int k, SymID sig, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
+  template<bool diagnose, class FAlloc, size_t N, class Mem, class T>
+  CUDA NI bool interpret_tell_x_op_k_bitset(const FormulaArena<FAlloc>& arena, Ref f, logic_int k, SymID sig, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
     using A = NBitset<N, Mem, T>;
     using basic_type = typename A::basic_type;
     const char* name = A::name;
     if(sig == sig::ZLT) {
-      return interpret_tell_x_op_k_bitset<diagnose>(f, k-1, sig::ZLEQ, tell, diagnostics);
+      return interpret_tell_x_op_k_bitset<diagnose>(arena, f, k-1, sig::ZLEQ, tell, diagnostics);
     }
     else if(sig == sig::ZGT) {
-      return interpret_tell_x_op_k_bitset<diagnose>(f, k+1, sig::ZGEQ, tell, diagnostics);
+      return interpret_tell_x_op_k_bitset<diagnose>(arena, f, k+1, sig::ZGEQ, tell, diagnostics);
     }
     else if(k < 0 || k >= A::capacity() - 2) {
       if((k == -1 && sig == sig::ZLEQ) || (k == A::capacity() - 2 && sig == sig::ZGEQ)) {
@@ -745,14 +747,14 @@ namespace impl {
     return true;
   }
 
-  template<bool diagnose, bool negated, class F, size_t N, class Mem, class T>
-  CUDA NI bool interpret_binary_bitset(const F& f, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
+  template<bool diagnose, bool negated, class FAlloc, size_t N, class Mem, class T>
+  CUDA NI bool interpret_binary_bitset(const FormulaArena<FAlloc>& arena, Ref f, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
     const char* name = NBitset<N, Mem, T>::name;
-    if(f.op() == sig::IN) {
-      return interpret_tell_set_bitset<diagnose, negated>(f, f.seq(1), tell, diagnostics);
+    if(arena.op(f) == sig::IN) {
+      return interpret_tell_set_bitset<diagnose, negated>(arena, f, arena.child(f, 1), tell, diagnostics);
     }
-    else if(f.seq(1).is(F::Z) || f.seq(1).is(F::B)) {
-      return interpret_tell_x_op_k_bitset<diagnose>(f, f.seq(1).to_z(), f.op(), tell, diagnostics);
+    else if(arena.is_int(arena.child(f, 1)) || arena.child(f, 1).is_bool()) {
+      return interpret_tell_x_op_k_bitset<diagnose>(arena, f, arena.to_z(arena.child(f, 1)), arena.op(f), tell, diagnostics);
     }
     else {
       RETURN_INTERPRETATION_ERROR("Only integer and Boolean constants are supported in NBitset.");
@@ -766,17 +768,17 @@ namespace impl {
  *   * `x <op> k` where `k` is an integer constant and `<op>` in {==, !=, <, <=, >, >=}.
  *   * `x in S` where `S` is a set of integers.
  * It can be over-approximated if the element `k` falls out of the bitset. */
-template<bool diagnose = false, class F, class Env, size_t N, class Mem, class T>
-CUDA NI bool interpret_tell_in(const F& f, const Env& env, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
+template<bool diagnose = false, class FAlloc, class Env, size_t N, class Mem, class T>
+CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
   const char* name = NBitset<N, Mem, T>::name;
-  if(f.is(F::E)) {
-    return impl::interpret_existential_bitset<diagnose>(f, tell, diagnostics);
+  if(arena.is_exists(f)) {
+    return impl::interpret_existential_bitset<diagnose>(arena, f, tell, diagnostics);
   }
-  else if(f.is_unary() && f.op() == sig::NOT && f.seq(0).is_binary()) {
-    return impl::interpret_binary_bitset<diagnose, true>(f.seq(0), tell, diagnostics);
+  else if(arena.is_unary(f) && arena.op(f) == sig::NOT && arena.is_binary(arena.child(f, 0))) {
+    return impl::interpret_binary_bitset<diagnose, true>(arena, arena.child(f, 0), tell, diagnostics);
   }
-  else if(f.is_binary() && f.seq(0).is_variable() && f.seq(1).is_constant()) {
-    return impl::interpret_binary_bitset<diagnose, false>(f, tell, diagnostics);
+  else if(arena.is_binary(f) && arena.child(f, 0).is_var() && arena.is_constant(arena.child(f, 1))) {
+    return impl::interpret_binary_bitset<diagnose, false>(arena, f, tell, diagnostics);
   }
   else {
     RETURN_INTERPRETATION_ERROR("Only binary formulas of the form `x <sig> k` where if x is a variable and k is a constant are supported. We also supports existential quantifier and membership in a set of integers (x in S).");
@@ -784,20 +786,20 @@ CUDA NI bool interpret_tell_in(const F& f, const Env& env, NBitset<N, Mem, T>& t
 }
 
 /** Support the same language than the "tell language" without existential. */
-template<bool diagnose = false, class F, class Env, size_t N, class Mem, class T>
-CUDA NI bool interpret_ask_in(const F& f, const Env& env, NBitset<N, Mem, T>& k, IDiagnostics& diagnostics) {
+template<bool diagnose = false, class FAlloc, class Env, size_t N, class Mem, class T>
+CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, NBitset<N, Mem, T>& k, IDiagnostics& diagnostics) {
   using basic_type = typename NBitset<N, Mem, T>::basic_type;
   const char* name = NBitset<N, Mem, T>::name;
   basic_type b = basic_type::top();
-  FormulaArena<typename F::allocator_type> scratch;
-  auto nf = negate_like(f, scratch);
+  FormulaArena<FAlloc> scratch;
+  auto nf = negate_like(arena, f, scratch);
   if(!nf.has_value()) {
     RETURN_INTERPRETATION_ERROR("Could not negate the formula in order to ask-interpret it.");
   }
-  if(f.is(F::E)) {
+  if(arena.is_exists(f)) {
     RETURN_INTERPRETATION_ERROR("Existential quantification is not supported in ask interpretation.");
   }
-  if(interpret_tell_in<diagnose>(nf.value(), env, b, diagnostics)) {
+  if(interpret_tell_in<diagnose>(scratch, nf.value(), env, b, diagnostics)) {
     k.meet(b.complement());
     return true;
   }
@@ -806,13 +808,13 @@ CUDA NI bool interpret_ask_in(const F& f, const Env& env, NBitset<N, Mem, T>& k,
   }
 }
 
-template<IKind kind, bool diagnose = false, class F, class Env, size_t N, class Mem, class T>
-CUDA NI bool interpret_in(const F& f, const Env& env, NBitset<N, Mem, T>& k, IDiagnostics& diagnostics) {
+template<IKind kind, bool diagnose = false, class FAlloc, class Env, size_t N, class Mem, class T>
+CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, NBitset<N, Mem, T>& k, IDiagnostics& diagnostics) {
   if constexpr(kind == IKind::ASK) {
-    return interpret_ask_in<diagnose>(f, env, k, diagnostics);
+    return interpret_ask_in<diagnose>(arena, f, env, k, diagnostics);
   }
   else {
-    return interpret_tell_in<diagnose>(f, env, k, diagnostics);
+    return interpret_tell_in<diagnose>(arena, f, env, k, diagnostics);
   }
 }
 
@@ -820,13 +822,13 @@ CUDA NI bool interpret_in(const F& f, const Env& env, NBitset<N, Mem, T>& k, IDi
 
 /** Support the same language as the two bounds, and more:
  *    * `var x:B` is interpreted as the interval `[0..1]`. */
-template<bool diagnose = false, class F, class Env, class VT, class Mem>
-CUDA NI bool interpret_tell_in(const F& f, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
+template<bool diagnose = false, class FAlloc, class Env, class VT, class Mem>
+CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
   using A = ZInterval<VT, Mem>;
   using basic_type = typename A::basic_type;
   const char* name = A::name;
-  if(f.is(F::E)) {
-    auto sort = f.sort();
+  if(arena.is_exists(f)) {
+    auto sort = arena.sort(f);
     if(sort.has_value() && sort->is_bool()) {
       k.meet(basic_type(VT{0}, VT{1}));
       return true;
@@ -835,8 +837,8 @@ CUDA NI bool interpret_tell_in(const F& f, const Env& env, ZInterval<VT, Mem>& k
   bool r;
   CALL_WITH_ERROR_CONTEXT(
     "No component of this interval can interpret this formula.",
-      (r = interpret_tell_in<diagnose>(f, env, k.lb(), diagnostics),
-       r |= interpret_tell_in<diagnose>(f, env, k.ub(), diagnostics),
+      (r = interpret_tell_in<diagnose>(arena, f, env, k.lb(), diagnostics),
+       r |= interpret_tell_in<diagnose>(arena, f, env, k.ub(), diagnostics),
        r));
 }
 
@@ -844,60 +846,60 @@ CUDA NI bool interpret_tell_in(const F& f, const Env& env, ZInterval<VT, Mem>& k
  *    * `x != k` is under-approximated by interpreting `x != k` in the lower bound.
  *    * `x == k` is interpreted by over-approximating `x == k` in both bounds and then verifying both bounds are the same.
  *    * `x in {[l..u]}` is interpreted by under-approximating `x >= l` and `x <= u`. */
-template<bool diagnose = false, class F, class Env, class VT, class Mem>
-CUDA NI bool interpret_ask_in(const F& f, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
+template<bool diagnose = false, class FAlloc, class Env, class VT, class Mem>
+CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
   using A = ZInterval<VT, Mem>;
   using basic_type = typename A::basic_type;
   const char* name = A::name;
   basic_type itv = basic_type::top();
-  if(f.is_binary() && f.op() == sig::ZNEQ) {
-    return interpret_ask_in<diagnose>(f, env, k.lb(), diagnostics);
+  if(arena.is_binary(f) && arena.op(f) == sig::ZNEQ) {
+    return interpret_ask_in<diagnose>(arena, f, env, k.lb(), diagnostics);
   }
-  else if(f.is_binary() && f.op() == sig::ZEQ) {
+  else if(arena.is_binary(f) && arena.op(f) == sig::ZEQ) {
     CALL_WITH_ERROR_CONTEXT_WITH_MERGE(
       "When interpreting equality, the underlying bounds LB and UB failed to agree on the same value.",
-      (interpret_tell_in<diagnose>(f, env, itv.lb(), diagnostics) &&
-       interpret_tell_in<diagnose>(f, env, itv.ub(), diagnostics) &&
+      (interpret_tell_in<diagnose>(arena, f, env, itv.lb(), diagnostics) &&
+       interpret_tell_in<diagnose>(arena, f, env, itv.ub(), diagnostics) &&
        itv.lb().load() == itv.ub().load()),
       (k.meet(itv)));
   }
-  else if(f.is_binary() && f.op() == sig::IN && f.seq(0).is_variable()
-   && f.seq(1).is(F::S) && f.seq(1).s().size() == 1)
+  else if(arena.is_binary(f) && arena.op(f) == sig::IN && arena.child(f, 0).is_var()
+   && arena.is_set(arena.child(f, 1)) && arena.set_intervals(arena.child(f, 1)).size() == 1)
   {
     // Copies: with a `Term`, `s()[0]` is a temporary.
-    const auto lb = battery::get<0>(f.seq(1).s()[0]);
-    const auto ub = battery::get<1>(f.seq(1).s()[0]);
-    FormulaArena<typename F::allocator_type> scratch;
-    if(lb == ub) {
+    const auto lb = battery::get<0>(arena.set_intervals(arena.child(f, 1))[0]);
+    const auto ub = battery::get<1>(arena.set_intervals(arena.child(f, 1))[0]);
+    FormulaArena<FAlloc> scratch;
+    if(arena.equal(lb, ub)) {
       CALL_WITH_ERROR_CONTEXT(
         "Failed to interpret the decomposition of set membership `x in {[v..v]}` into equality `x == v`.",
-        (interpret_ask_in<diagnose>(make_binary_like(f.seq(0), sig::ZEQ, lb, scratch), env, k, diagnostics)));
+        (interpret_ask_in<diagnose>(scratch, make_binary_like(arena, arena.child(f, 0), sig::ZEQ, lb, scratch), env, k, diagnostics)));
     }
     // An interval of sets is an interval of the inclusion order.
-    SymID geq_sig = lb.is(F::S) ? sig::SUPSETEQ : instantiate_op(sig::GEQ, lb);
-    SymID leq_sig = ub.is(F::S) ? sig::SUBSETEQ : instantiate_op(sig::LEQ, ub);
+    SymID geq_sig = arena.is_set(lb) ? sig::SUPSETEQ : instantiate_op(arena, sig::GEQ, lb);
+    SymID leq_sig = arena.is_set(ub) ? sig::SUBSETEQ : instantiate_op(arena, sig::LEQ, ub);
     CALL_WITH_ERROR_CONTEXT_WITH_MERGE(
       "Failed to interpret the decomposition of set membership `x in {[l..u]}` into `x >= l /\\ x <= u`.",
-      (interpret_ask_in<diagnose>(make_binary_like(f.seq(0), geq_sig, lb, scratch), env, itv.lb(), diagnostics) &&
-       interpret_ask_in<diagnose>(make_binary_like(f.seq(0), leq_sig, ub, scratch), env, itv.ub(), diagnostics)),
+      (interpret_ask_in<diagnose>(scratch, make_binary_like(arena, arena.child(f, 0), geq_sig, lb, scratch), env, itv.lb(), diagnostics) &&
+       interpret_ask_in<diagnose>(scratch, make_binary_like(arena, arena.child(f, 0), leq_sig, ub, scratch), env, itv.ub(), diagnostics)),
       (k.meet(itv))
     );
   }
   bool r;
   CALL_WITH_ERROR_CONTEXT(
     "No component of this interval can interpret this formula.",
-      (r = interpret_ask_in<diagnose>(f, env, k.lb(), diagnostics),
-       r |= interpret_ask_in<diagnose>(f, env, k.ub(), diagnostics),
+      (r = interpret_ask_in<diagnose>(arena, f, env, k.lb(), diagnostics),
+       r |= interpret_ask_in<diagnose>(arena, f, env, k.ub(), diagnostics),
        r));
 }
 
-template<IKind kind, bool diagnose = false, class F, class Env, class VT, class Mem>
-CUDA NI bool interpret_in(const F& f, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
+template<IKind kind, bool diagnose = false, class FAlloc, class Env, class VT, class Mem>
+CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
   if constexpr(kind == IKind::ASK) {
-    return interpret_ask_in<diagnose>(f, env, k, diagnostics);
+    return interpret_ask_in<diagnose>(arena, f, env, k, diagnostics);
   }
   else {
-    return interpret_tell_in<diagnose>(f, env, k, diagnostics);
+    return interpret_tell_in<diagnose>(arena, f, env, k, diagnostics);
   }
 }
 
@@ -933,9 +935,9 @@ NI Ref deinterpret_constant(const ZInterval<VT, Mem>& a, FormulaArena<FAlloc>& a
 /** Interpret `true` in the lattice `L`.
  * \return `true` if `L` preserves the top element w.r.t. the concrete domain or if `true` is
  * interpreted by under-approximation (kind == ASK). */
-template <class L, IKind kind, bool diagnose = false, class F>
-CUDA bool ginterpret_true(const F& f, IDiagnostics& diagnostics) {
-  assert(f.is_true());
+template <class L, IKind kind, bool diagnose = false, class FAlloc>
+CUDA bool ginterpret_true(const FormulaArena<FAlloc>& arena, Ref f, IDiagnostics& diagnostics) {
+  assert(arena.is_true(f));
   if constexpr(kind == IKind::ASK || lattice_properties<L>::preserve_top) {
     return true;
   }
@@ -948,25 +950,25 @@ CUDA bool ginterpret_true(const F& f, IDiagnostics& diagnostics) {
 /** Extended and unified interface to ask and tell interpretation of a formula in an abstract
  * domain. It provides a default interpretation for common formulas such as `true`, `false` and
  * conjunction whenever `A` satisfies some lattice-theoretic conditions. */
-template <IKind kind, bool diagnose = false, class A, class F, class Env, class I>
-CUDA bool ginterpret_in(const A& a, const F& f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
+template <IKind kind, bool diagnose = false, class A, class FAlloc, class Env, class I>
+CUDA bool ginterpret_in(const A& a, const FormulaArena<FAlloc>& arena, Ref f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
   const char* name = A::name;
-  if(f.is_true()) {
-    return ginterpret_true<A, kind, diagnose>(f, diagnostics);
+  if(arena.is_true(f)) {
+    return ginterpret_true<A, kind, diagnose>(arena, f, diagnostics);
   }
-  else if(f.is_false()) {
+  else if(arena.is_false(f)) {
     if constexpr(kind == IKind::TELL || lattice_properties<A>::preserve_bot) {
       // We don't know how `bot` is represented by this abstract domain, so we just forward the interpretation call.
-      return interpret_in<kind, diagnose>(a, f, env, intermediate, diagnostics);
+      return interpret_in<kind, diagnose>(a, arena, f, env, intermediate, diagnostics);
     }
     else {
       RETURN_INTERPRETATION_ERROR("Bot is not preserved, hence we cannot under-approximate `true` in this abstract domain.");
     }
   }
-  else if(f.is(F::Seq) && f.op() == sig::AND) {
+  else if(arena.is_app(f) && arena.op(f) == sig::AND) {
     if constexpr(kind == IKind::ASK || lattice_properties<A>::preserve_meet) {
-      for(int i = 0; i < f.seq().size(); ++i) {
-        if(!ginterpret_in<kind, diagnose>(a, f.seq(i), env, intermediate, diagnostics)) {
+      for(int i = 0; i < arena.children(f).size(); ++i) {
+        if(!ginterpret_in<kind, diagnose>(a, arena, arena.child(f, i), env, intermediate, diagnostics)) {
           return false;
         }
       }
@@ -977,19 +979,19 @@ CUDA bool ginterpret_in(const A& a, const F& f, Env& env, I& intermediate, IDiag
     }
   }
   // In the other cases, we cannot provide a default interpretation, so we forward the call to the abstract domain.
-  return interpret_in<kind, diagnose>(a, f, env, intermediate, diagnostics);
+  return interpret_in<kind, diagnose>(a, arena, f, env, intermediate, diagnostics);
 }
 
 /** Extended and unified interface to ask and tell interpretation of a formula in an abstract
  * universe. It provides a default interpretation for common formulas such as `true`, `false`,
  * conjunction and disjunction whenever `U` satisfies some lattice-theoretic conditions. */
-template <IKind kind, bool diagnose = false, class F, class Env, class U>
-CUDA bool ginterpret_in(const F& f, const Env& env, U& value, IDiagnostics& diagnostics) {
+template <IKind kind, bool diagnose = false, class FAlloc, class Env, class U>
+CUDA bool ginterpret_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, U& value, IDiagnostics& diagnostics) {
   const char* name = U::name;
-  if(f.is_true()) {
-    return ginterpret_true<U, kind, diagnose>(f, diagnostics);
+  if(arena.is_true(f)) {
+    return ginterpret_true<U, kind, diagnose>(arena, f, diagnostics);
   }
-  else if(f.is_false()) {
+  else if(arena.is_false(f)) {
     if constexpr(kind == IKind::TELL || lattice_properties<U>::preserve_bot) {
       value.meet_bot();
       return true;
@@ -998,11 +1000,11 @@ CUDA bool ginterpret_in(const F& f, const Env& env, U& value, IDiagnostics& diag
       RETURN_INTERPRETATION_ERROR("Bot is not preserved, hence we cannot under-approximate `true` in this abstract universe.");
     }
   }
-  else if(f.is(F::Seq)) {
-    if(f.op() == sig::AND) {
+  else if(arena.is_app(f)) {
+    if(arena.op(f) == sig::AND) {
       if constexpr(kind == IKind::ASK || lattice_properties<U>::preserve_meet) {
-        for(int i = 0; i < f.seq().size(); ++i) {
-          if(!ginterpret_in<kind, diagnose>(f.seq(i), env, value, diagnostics)) {
+        for(int i = 0; i < arena.children(f).size(); ++i) {
+          if(!ginterpret_in<kind, diagnose>(arena, arena.child(f, i), env, value, diagnostics)) {
             return false;
           }
         }
@@ -1012,13 +1014,13 @@ CUDA bool ginterpret_in(const F& f, const Env& env, U& value, IDiagnostics& diag
         RETURN_INTERPRETATION_ERROR("Meet is not preserved, hence we cannot over-approximate conjunctions in this abstract universe.");
       }
     }
-    else if(f.op() == sig::OR) {
+    else if(arena.op(f) == sig::OR) {
       if constexpr(kind == IKind::TELL || lattice_properties<U>::preserve_join) {
         using U2 = typename U::basic_type;
         U2 join_value = U2::bot();
-        for(int i = 0; i < f.seq().size(); ++i) {
+        for(int i = 0; i < arena.children(f).size(); ++i) {
           U2 x = U2::top();
-          if(!ginterpret_in<kind, diagnose>(f.seq(i), env, x, diagnostics)) {
+          if(!ginterpret_in<kind, diagnose>(arena, arena.child(f, i), env, x, diagnostics)) {
             return false;
           }
           join_value.join(x);
@@ -1032,15 +1034,15 @@ CUDA bool ginterpret_in(const F& f, const Env& env, U& value, IDiagnostics& diag
     }
   }
   // In the other cases, we cannot provide a default interpretation, so we forward the call to the abstract element.
-  return interpret_in<kind, diagnose>(f, env, value, diagnostics);
+  return interpret_in<kind, diagnose>(arena, f, env, value, diagnostics);
 }
 
 /** Top-level version of `ginterpret_in`, we restore `env` and `intermediate` in case of failure. */
-template <IKind kind, bool diagnose = false, class A, class F, class Env, class I>
-CUDA bool top_level_ginterpret_in(const A& a, const F& f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
+template <IKind kind, bool diagnose = false, class A, class FAlloc, class Env, class I>
+CUDA bool top_level_ginterpret_in(const A& a, const FormulaArena<FAlloc>& arena, Ref f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
   auto snap = env.snapshot();
   I copy = intermediate;
-  if(ginterpret_in<kind, diagnose>(a, f, env, intermediate, diagnostics)) {
+  if(ginterpret_in<kind, diagnose>(a, arena, f, env, intermediate, diagnostics)) {
     return true;
   }
   else {
@@ -1080,14 +1082,14 @@ CUDA A make_top(Env& env, atypes<A>& types, Alloc alloc = Alloc{}) {
   }
 }
 
-template <bool diagnose = false, class TellAlloc = battery::standard_allocator, class F, class Env, class L>
-CUDA bool interpret_and_tell(const F& f, Env& env, L& value, const atypes<L>& types, IDiagnostics& diagnostics, TellAlloc tell_alloc = TellAlloc{}) {
+template <bool diagnose = false, class TellAlloc = battery::standard_allocator, class FAlloc, class Env, class L>
+CUDA bool interpret_and_tell(const FormulaArena<FAlloc>& arena, Ref f, Env& env, L& value, const atypes<L>& types, IDiagnostics& diagnostics, TellAlloc tell_alloc = TellAlloc{}) {
   if constexpr(lattice_properties<L>::is_abstract_universe) {
-    return ginterpret_in<IKind::TELL, diagnose>(f, env, value, diagnostics);
+    return ginterpret_in<IKind::TELL, diagnose>(arena, f, env, value, diagnostics);
   }
   else {
     typename L::template tell_type<TellAlloc> tell(tell_alloc);
-    if(top_level_ginterpret_in<IKind::TELL, diagnose>(typed(value, types), f, env, tell, diagnostics)) {
+    if(top_level_ginterpret_in<IKind::TELL, diagnose>(typed(value, types), arena, f, env, tell, diagnostics)) {
       value.deduce(tell);
       return true;
     }
@@ -1097,15 +1099,15 @@ CUDA bool interpret_and_tell(const F& f, Env& env, L& value, const atypes<L>& ty
   }
 }
 
-template <class A, bool diagnose = false, class F, class Env, class TellAlloc = typename A::allocator_type>
-CUDA std::optional<A> create_and_interpret_and_tell(const F& f,
+template <class A, bool diagnose = false, class FAlloc, class Env, class TellAlloc = typename A::allocator_type>
+CUDA std::optional<A> create_and_interpret_and_tell(const FormulaArena<FAlloc>& arena, Ref f,
  Env& env, atypes<A>& types, IDiagnostics& diagnostics,
  typename A::allocator_type alloc = typename A::allocator_type{},
  TellAlloc tell_alloc = TellAlloc{})
 {
   auto snap = env.snapshot();
   A a{make_top<A>(env, types, alloc)};
-  if(interpret_and_tell<diagnose>(f, env, a, types, diagnostics, tell_alloc)) {
+  if(interpret_and_tell<diagnose>(arena, f, env, a, types, diagnostics, tell_alloc)) {
     return {std::move(a)};
   }
   else {
@@ -1121,18 +1123,18 @@ CUDA std::optional<A> create_and_interpret_and_tell(const F& f,
 /* --- VStore --- */
 
 namespace impl {
-  template <bool diagnose, class F, class Env, class I, class U, class Alloc>
-  CUDA NI bool interpret_existential_store(const Typed<VStore<U, Alloc>>& store, const F& f, Env& env,
+  template <bool diagnose, class FAlloc, class Env, class I, class U, class Alloc>
+  CUDA NI bool interpret_existential_store(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Ref f, Env& env,
     I& tell, IDiagnostics& diagnostics)
   {
     using Alloc2 = typename I::allocator_type;
     using A = VStore<U, Alloc>;
     using basic_universe_type = typename A::basic_universe_type;
-    assert(f.is(F::E));
+    assert(arena.is_exists(f));
     typename A::template var_dom<Alloc2> k;
-    if(interpret_tell_in<diagnose>(f, env, k.dom, diagnostics)) {
+    if(interpret_tell_in<diagnose>(arena, f, env, k.dom, diagnostics)) {
       AVar avar;
-      if(interpret_in<diagnose>(f, env, store.aty(), avar, diagnostics)) {
+      if(interpret_in<diagnose>(arena, f, env, store.aty(), avar, diagnostics)) {
         assert(avar.aty() == store.aty());
         k.idx = avar.vid();
         tell.push_back(k);
@@ -1143,17 +1145,17 @@ namespace impl {
   }
 
   /** Interpret a predicate without variables. */
-  template <bool diagnose, class F, class Env, class I, class U, class Alloc>
-  CUDA NI bool interpret_zero_predicate_store(const Typed<VStore<U, Alloc>>& store, const F& f, const Env& env,
+  template <bool diagnose, class FAlloc, class Env, class I, class U, class Alloc>
+  CUDA NI bool interpret_zero_predicate_store(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Ref f, const Env& env,
     I& tell, IDiagnostics& diagnostics)
   {
     using Alloc2 = typename I::allocator_type;
     using A = VStore<U, Alloc>;
     const char* name = A::name;
-    if(f.is_true()) {
+    if(arena.is_true(f)) {
       return true;
     }
-    else if(f.is_false()) {
+    else if(arena.is_false(f)) {
       tell.push_back(typename A::template var_dom<Alloc2>(-1, U::bot()));
       return true;
     }
@@ -1163,8 +1165,8 @@ namespace impl {
   }
 
   /** Interpret a predicate with a single variable occurrence. */
-  template <IKind kind, bool diagnose, class F, class Env, class I, class U, class Alloc>
-  CUDA NI bool interpret_unary_predicate_store(const Typed<VStore<U, Alloc>>& store, const F& f, const Env& env,
+  template <IKind kind, bool diagnose, class FAlloc, class Env, class I, class U, class Alloc>
+  CUDA NI bool interpret_unary_predicate_store(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Ref f, const Env& env,
     I& tell, IDiagnostics& diagnostics)
   {
     using Alloc2 = typename I::allocator_type;
@@ -1172,9 +1174,9 @@ namespace impl {
     using basic_universe_type = typename A::basic_universe_type;
     const char* name = A::name;
     basic_universe_type u;
-    bool res = ginterpret_in<kind, diagnose>(f, env, u, diagnostics);
+    bool res = ginterpret_in<kind, diagnose>(arena, f, env, u, diagnostics);
     if(res) {
-      auto var = var_in(f, env);
+      auto var = var_in(arena, f, env);
       if(!var.has_value()) {
         RETURN_INTERPRETATION_ERROR("Undeclared variable.");
       }
@@ -1191,19 +1193,19 @@ namespace impl {
     }
   }
 
-  template <IKind kind, bool diagnose, class F, class Env, class I, class U, class Alloc>
-  CUDA NI bool interpret_predicate_store(const Typed<VStore<U, Alloc>>& store, const F& f, Env& env,
+  template <IKind kind, bool diagnose, class FAlloc, class Env, class I, class U, class Alloc>
+  CUDA NI bool interpret_predicate_store(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Ref f, Env& env,
     I& tell, IDiagnostics& diagnostics)
   {
     const char* name = VStore<U, Alloc>::name;
     if constexpr(kind == IKind::TELL) {
-      if(f.is(F::E)) {
-        return interpret_existential_store<diagnose>(store, f, env, tell, diagnostics);
+      if(arena.is_exists(f)) {
+        return interpret_existential_store<diagnose>(store, arena, f, env, tell, diagnostics);
       }
     }
-    switch(num_vars(f)) {
-      case 0: return interpret_zero_predicate_store<diagnose>(store, f, env, tell, diagnostics);
-      case 1: return interpret_unary_predicate_store<kind, diagnose>(store, f, env, tell, diagnostics);
+    switch(num_vars(arena, f)) {
+      case 0: return interpret_zero_predicate_store<diagnose>(store, arena, f, env, tell, diagnostics);
+      case 1: return interpret_unary_predicate_store<kind, diagnose>(store, arena, f, env, tell, diagnostics);
       default: RETURN_INTERPRETATION_ERROR("Interpretation of n-ary predicate is not supported in VStore.");
     }
   }
@@ -1221,21 +1223,21 @@ namespace impl {
  * There is a small quirk: different stores might be produced if quantifiers do not appear in the
  * same order, because we attribute the first available index to variables when interpreting the
  * quantifier. In that case, the store will only be equivalent modulo the `env` structure. */
-template <IKind kind, bool diagnose = false, class F, class Env, class I, class U, class Alloc>
-CUDA NI bool interpret_in(const Typed<VStore<U, Alloc>>& store, const F& f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
-  return impl::interpret_predicate_store<kind, diagnose>(store, f, env, intermediate, diagnostics);
+template <IKind kind, bool diagnose = false, class FAlloc, class Env, class I, class U, class Alloc>
+CUDA NI bool interpret_in(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Ref f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
+  return impl::interpret_predicate_store<kind, diagnose>(store, arena, f, env, intermediate, diagnostics);
 }
 
-template <bool diagnose = false, class F, class Env, class I, class U, class Alloc>
-CUDA NI bool interpret_tell_in(const Typed<VStore<U, Alloc>>& store, const F& f, Env& env, I& tell, IDiagnostics& diagnostics) {
-  return interpret_in<IKind::TELL, diagnose>(store, f, env, tell, diagnostics);
+template <bool diagnose = false, class FAlloc, class Env, class I, class U, class Alloc>
+CUDA NI bool interpret_tell_in(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Ref f, Env& env, I& tell, IDiagnostics& diagnostics) {
+  return interpret_in<IKind::TELL, diagnose>(store, arena, f, env, tell, diagnostics);
 }
 
 /** Similar to `interpret_tell_in` but does not support existential quantifiers and therefore
  * leaves `env` unchanged. */
-template <bool diagnose = false, class F, class Env, class I, class U, class Alloc>
-CUDA NI bool interpret_ask_in(const Typed<VStore<U, Alloc>>& store, const F& f, const Env& env, I& ask, IDiagnostics& diagnostics) {
-  return interpret_in<IKind::ASK, diagnose>(store, f, const_cast<Env&>(env), ask, diagnostics);
+template <bool diagnose = false, class FAlloc, class Env, class I, class U, class Alloc>
+CUDA NI bool interpret_ask_in(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Ref f, const Env& env, I& ask, IDiagnostics& diagnostics) {
+  return interpret_in<IKind::ASK, diagnose>(store, arena, f, const_cast<Env&>(env), ask, diagnostics);
 }
 
 namespace impl {
@@ -1294,28 +1296,28 @@ NI Ref deinterpret_in(const Typed<VStore<U, Alloc>>& store, const I& intermediat
 namespace impl {
   /** We interpret the formula `f` in `intermediate`; only one constraint is added to
    * `intermediate` if the interpretation succeeds. */
-  template <IKind kind, bool diagnose, class F, class Env, class Intermediate, class A, class Alloc>
-  CUDA bool interpret_formula_pir(const Typed<PIR<A, Alloc>>& pir, const F& f, Env& env, Intermediate& intermediate, IDiagnostics& diagnostics) {
+  template <IKind kind, bool diagnose, class FAlloc, class Env, class Intermediate, class A, class Alloc>
+  CUDA bool interpret_formula_pir(const Typed<PIR<A, Alloc>>& pir, const FormulaArena<FAlloc>& arena, Ref f, Env& env, Intermediate& intermediate, IDiagnostics& diagnostics) {
     const char* name = PIR<A, Alloc>::name;
-    if(f.is_binary()) {
-      SymID sig = f.op();
+    if(arena.is_binary(f)) {
+      SymID sig = arena.op(f);
       // Expect constraint of the form X = Y <OP> Z, or Y <OP> Z = X.
-      int left = f.seq(0).is_binary() ? 1 : 0;
-      int right = f.seq(1).is_binary() ? 1 : 0;
+      int left = arena.is_binary(arena.child(f, 0)) ? 1 : 0;
+      int right = arena.is_binary(arena.child(f, 1)) ? 1 : 0;
       if((sig == sig::ZEQ || sig == sig::EQUIV)  && (left + right == 1)) {
-        const auto& X = f.seq(left);
-        const auto& Y = f.seq(right).seq(0);
-        const auto& Z = f.seq(right).seq(1);
+        const auto& X = arena.child(f, left);
+        const auto& Y = arena.child(f, right, 0);
+        const auto& Z = arena.child(f, right, 1);
         // The operators supported by the bytecode (`PIROp`): +, *, min, max, the integer divisions, = and <=.
-        std::optional<PIROp> op = pir_op_of(f.seq(right).op());
-        if(X.is_variable() && Y.is_variable() && Z.is_variable() && op.has_value()) {
+        std::optional<PIROp> op = pir_op_of(arena.op(arena.child(f, right)));
+        if(X.is_var() && Y.is_var() && Z.is_var() && op.has_value()) {
           bytecode_type bytecode;
           bytecode.op = *op;
           // The variables are resolved in the sub-domain, and the bytecode stores their indices.
           AVar x, y, z;
-          if( interpret_var_in<diagnose>(X, env, pir.types.sub.aty, x, diagnostics)
-           && interpret_var_in<diagnose>(Y, env, pir.types.sub.aty, y, diagnostics)
-           && interpret_var_in<diagnose>(Z, env, pir.types.sub.aty, z, diagnostics))
+          if( interpret_var_in<diagnose>(arena, X, env, pir.types.sub.aty, x, diagnostics)
+           && interpret_var_in<diagnose>(arena, Y, env, pir.types.sub.aty, y, diagnostics)
+           && interpret_var_in<diagnose>(arena, Z, env, pir.types.sub.aty, z, diagnostics))
           {
             bytecode.x = x.vid();
             bytecode.y = y.vid();
@@ -1333,20 +1335,20 @@ namespace impl {
 
 /** PIR expects a non-conjunctive formula \f$ c \f$ which can either be interpreted in the
  * sub-domain `A` or in the current domain. */
-template <IKind kind, bool diagnose = false, class F, class Env, class I, class A, class Alloc>
-CUDA NI bool interpret_in(const Typed<PIR<A, Alloc>>& pir, const F& f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
+template <IKind kind, bool diagnose = false, class FAlloc, class Env, class I, class A, class Alloc>
+CUDA NI bool interpret_in(const Typed<PIR<A, Alloc>>& pir, const FormulaArena<FAlloc>& arena, Ref f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
   const char* name = PIR<A, Alloc>::name;
   size_t error_context = 0;
   if constexpr(diagnose) {
-    diagnostics.add_suberror(IDiagnostics(false, name, "Uninterpretable formula in both PIR and its sub-domain.", f));
+    diagnostics.add_suberror(IDiagnostics(false, name, "Uninterpretable formula in both PIR and its sub-domain.", arena, f));
     error_context = diagnostics.num_suberrors();
   }
   bool res = false;
-  if(interpret_in<kind, diagnose>(typed(*pir->subdomain(), pir.types.sub), f, env, intermediate.sub_value, diagnostics)) {
+  if(interpret_in<kind, diagnose>(typed(*pir->subdomain(), pir.types.sub), arena, f, env, intermediate.sub_value, diagnostics)) {
     res = true;
   }
   if(!res) {
-    res = impl::interpret_formula_pir<kind, diagnose>(pir, f, env, intermediate, diagnostics);
+    res = impl::interpret_formula_pir<kind, diagnose>(pir, arena, f, env, intermediate, diagnostics);
   }
   if constexpr(diagnose) {
     diagnostics.merge(res, error_context);
@@ -1354,14 +1356,14 @@ CUDA NI bool interpret_in(const Typed<PIR<A, Alloc>>& pir, const F& f, Env& env,
   return res;
 }
 
-template <bool diagnose = false, class F, class Env, class I, class A, class Alloc>
-CUDA NI bool interpret_tell_in(const Typed<PIR<A, Alloc>>& pir, const F& f, Env& env, I& tell, IDiagnostics& diagnostics) {
-  return interpret_in<IKind::TELL, diagnose>(pir, f, env, tell, diagnostics);
+template <bool diagnose = false, class FAlloc, class Env, class I, class A, class Alloc>
+CUDA NI bool interpret_tell_in(const Typed<PIR<A, Alloc>>& pir, const FormulaArena<FAlloc>& arena, Ref f, Env& env, I& tell, IDiagnostics& diagnostics) {
+  return interpret_in<IKind::TELL, diagnose>(pir, arena, f, env, tell, diagnostics);
 }
 
-template <bool diagnose = false, class F, class Env, class I, class A, class Alloc>
-CUDA NI bool interpret_ask_in(const Typed<PIR<A, Alloc>>& pir, const F& f, const Env& env, I& ask, IDiagnostics& diagnostics) {
-  return interpret_in<IKind::ASK, diagnose>(pir, f, const_cast<Env&>(env), ask, diagnostics);
+template <bool diagnose = false, class FAlloc, class Env, class I, class A, class Alloc>
+CUDA NI bool interpret_ask_in(const Typed<PIR<A, Alloc>>& pir, const FormulaArena<FAlloc>& arena, Ref f, const Env& env, I& ask, IDiagnostics& diagnostics) {
+  return interpret_in<IKind::ASK, diagnose>(pir, arena, f, const_cast<Env&>(env), ask, diagnostics);
 }
 
 namespace impl {
@@ -1444,24 +1446,24 @@ struct interpreted_cn {
 /** Interpret `minimize(x)` or `maximize(x)` in `objective`, where `x` is a variable of the store typed `store_aty`.
  * An objective already fixed to a constant is ignored (warning), as it makes the problem a
  * satisfaction problem. */
-template <bool diagnose = false, class F, class Env>
-CUDA NI bool interpret_objective(const F& f, Env& env, lala::AType store_aty, Objective& objective, IDiagnostics& diagnostics) {
+template <bool diagnose = false, class FAlloc, class Env>
+CUDA NI bool interpret_objective(const lala::FormulaArena<FAlloc>& arena, lala::Ref f, Env& env, lala::AType store_aty, Objective& objective, IDiagnostics& diagnostics) {
   const char* name = "Objective";
-  assert(f.is(F::Seq) && (f.op() == lala::sig::MINIMIZE || f.op() == lala::sig::MAXIMIZE));
-  if(f.seq(0).is_variable()) {
+  assert(arena.is_app(f) && (arena.op(f) == lala::sig::MINIMIZE || arena.op(f) == lala::sig::MAXIMIZE));
+  if(arena.child(f, 0).is_var()) {
     if(!objective.is_satisfaction()) {
       RETURN_INTERPRETATION_ERROR("Multi-objective optimization is not supported.");
     }
     lala::AVar x;
-    if(!lala::interpret_var_in<diagnose>(f.seq(0), env, store_aty, x, diagnostics)) {
+    if(!lala::interpret_var_in<diagnose>(arena, arena.child(f, 0), env, store_aty, x, diagnostics)) {
       return false;
     }
-    objective = Objective(x, f.op() == lala::sig::MINIMIZE);
+    objective = Objective(x, arena.op(f) == lala::sig::MINIMIZE);
     return true;
   }
   // If the objective variable is already fixed to a constant, we ignore this predicate.
   // If there is only one objective, it becomes a satisfaction problem.
-  else if(lala::num_vars(f.seq(0)) == 0) {
+  else if(lala::num_vars(arena, arena.child(f, 0)) == 0) {
     RETURN_INTERPRETATION_WARNING("This objective is already fixed to a constant, thus it is ignored.");
   }
   else {
@@ -1470,21 +1472,21 @@ CUDA NI bool interpret_objective(const F& f, Env& env, lala::AType store_aty, Ob
 }
 
 /** Interpret a predicate of the form `search(VariableOrder, ValueOrder, x_1, x_2, ..., x_n)` in `strat`, where `x_1, ..., x_n` are variables of the store typed `store_aty`. */
-template <bool diagnose = false, class F, class Env, class Alloc>
-CUDA NI bool interpret_strategy(const F& f, Env& env, lala::AType store_aty, StrategyType<Alloc>& strat, IDiagnostics& diagnostics) {
+template <bool diagnose = false, class FAlloc, class Env, class Alloc>
+CUDA NI bool interpret_strategy(const lala::FormulaArena<FAlloc>& arena, lala::Ref f, Env& env, lala::AType store_aty, StrategyType<Alloc>& strat, IDiagnostics& diagnostics) {
   const char* name = "SearchStrategy";
   // The variable and value orders are nullary extended symbols, e.g., `input_order`.
-  auto is_order = [](const F& t) { return t.is(F::Seq) && !t.is_builtin() && t.arity() == 0; };
-  if(!(f.is(F::Seq)
-    && f.op() == "search"
-    && f.arity() >= 2
-    && is_order(f.seq(0))
-    && is_order(f.seq(1))))
+  auto is_order = [&arena](lala::Ref t) { return arena.is_app(t) && !arena.is_builtin(t) && arena.arity(t) == 0; };
+  if(!(arena.is_app(f)
+    && arena.op(f) == "search"
+    && arena.arity(f) >= 2
+    && is_order(arena.child(f, 0))
+    && is_order(arena.child(f, 1))))
   {
     RETURN_INTERPRETATION_ERROR("A search strategy must be a predicate of the form `search(input_order, indomain_min, x1, ..., xN)`.");
   }
-  lala::SymID var_order_str = f.seq(0).op();
-  lala::SymID val_order_str = f.seq(1).op();
+  lala::SymID var_order_str = arena.op(arena.child(f, 0));
+  lala::SymID val_order_str = arena.op(arena.child(f, 1));
   if(var_order_str == "input_order") { strat.var_order = VariableOrder::INPUT_ORDER; }
   else if(var_order_str == "first_fail") { strat.var_order = VariableOrder::FIRST_FAIL; }
   else if(var_order_str == "anti_first_fail") { strat.var_order = VariableOrder::ANTI_FIRST_FAIL; }
@@ -1505,14 +1507,14 @@ CUDA NI bool interpret_strategy(const F& f, Env& env, lala::AType store_aty, Str
   else {
     RETURN_INTERPRETATION_ERROR("This value order strategy is unsupported.");
   }
-  for(int i = 2; i < f.arity(); ++i) {
-    if(f.seq(i).is(F::LV)) {
+  for(int i = 2; i < arena.arity(f); ++i) {
+    if(arena.child(f, i).is_var()) {
       strat.vars.push_back(lala::AVar{});
-      if(!lala::interpret_var_in<diagnose>(f.seq(i), env, store_aty, strat.vars.back(), diagnostics)) {
+      if(!lala::interpret_var_in<diagnose>(arena, arena.child(f, i), env, store_aty, strat.vars.back(), diagnostics)) {
         return false;
       }
     }
-    else if(lala::num_vars(f.seq(i)) > 0) {
+    else if(lala::num_vars(arena, arena.child(f, i)) > 0) {
       RETURN_INTERPRETATION_ERROR("The predicate `search` only supports variables or constants, but an expression containing a variable was passed to it.");
     }
     // Ignore constant expressions.
@@ -1523,27 +1525,27 @@ CUDA NI bool interpret_strategy(const F& f, Env& env, lala::AType store_aty, Str
 
 /** Route each conjunct of the constraint network to the element interpreting it.
  * `true` is interpreted exactly since all the elements involved preserve the top element. */
-template <bool diagnose = false, class IProp, class F, class Env, class Alloc>
-CUDA NI bool interpret_cn_in(const lala::Typed<IProp>& iprop, const F& f, Env& env,
+template <bool diagnose = false, class IProp, class FAlloc, class Env, class Alloc>
+CUDA NI bool interpret_cn_in(const lala::Typed<IProp>& iprop, const lala::FormulaArena<FAlloc>& arena, lala::Ref f, Env& env,
   interpreted_cn<IProp, Alloc>& intermediate, IDiagnostics& diagnostics)
 {
-  if(f.is_true()) {
+  if(arena.is_true(f)) {
     return true;
   }
-  else if(f.is(F::Seq) && f.op() == lala::sig::AND) {
-    for(int i = 0; i < f.seq().size(); ++i) {
-      if(!interpret_cn_in<diagnose>(iprop, f.seq(i), env, intermediate, diagnostics)) {
+  else if(arena.is_app(f) && arena.op(f) == lala::sig::AND) {
+    for(int i = 0; i < arena.children(f).size(); ++i) {
+      if(!interpret_cn_in<diagnose>(iprop, arena, arena.child(f, i), env, intermediate, diagnostics)) {
         return false;
       }
     }
     return true;
   }
-  else if(f.is(F::Seq) && (f.op() == lala::sig::MINIMIZE || f.op() == lala::sig::MAXIMIZE)) {
-    return interpret_objective<diagnose>(f, env, lala::store_aty_of(iprop.types), intermediate.objective, diagnostics);
+  else if(arena.is_app(f) && (arena.op(f) == lala::sig::MINIMIZE || arena.op(f) == lala::sig::MAXIMIZE)) {
+    return interpret_objective<diagnose>(arena, f, env, lala::store_aty_of(iprop.types), intermediate.objective, diagnostics);
   }
-  else if(f.is(F::Seq) && f.op() == "search") {
+  else if(arena.is_app(f) && arena.op(f) == "search") {
     StrategyType<Alloc> strat(intermediate.get_allocator());
-    if(!interpret_strategy<diagnose>(f, env, lala::store_aty_of(iprop.types), strat, diagnostics)) {
+    if(!interpret_strategy<diagnose>(arena, f, env, lala::store_aty_of(iprop.types), strat, diagnostics)) {
       return false;
     }
     intermediate.strategies.push_back(std::move(strat));
@@ -1551,7 +1553,7 @@ CUDA NI bool interpret_cn_in(const lala::Typed<IProp>& iprop, const F& f, Env& e
   }
   // Any other formula is a constraint, interpreted in the propagators domain (and, for the
   // formulas it cannot represent, in its underlying store of variables).
-  return lala::ginterpret_in<lala::IKind::TELL, diagnose>(iprop, f, env, intermediate.constraints, diagnostics);
+  return lala::ginterpret_in<lala::IKind::TELL, diagnose>(iprop, arena, f, env, intermediate.constraints, diagnostics);
 }
 
 /** Interpret the constraint network held by `arena` (the conjunction of its roots), see the version on a formula below. */
@@ -1566,7 +1568,7 @@ CUDA NI bool interpret_and_tell_cn(IProp& iprop, const lala::atypes<IProp>& type
   intermediate.objective = objective;
   auto roots = arena.roots();
   for(size_t i = 0; i < roots.size(); ++i) {
-    if(!interpret_cn_in<diagnose>(lala::typed(iprop, types), lala::Term<FAlloc>(arena, roots[i]), env, intermediate, diagnostics)) {
+    if(!interpret_cn_in<diagnose>(lala::typed(iprop, types), arena, roots[i], env, intermediate, diagnostics)) {
       env.restore(snap);
       return false;
     }
@@ -1579,31 +1581,5 @@ CUDA NI bool interpret_and_tell_cn(IProp& iprop, const lala::atypes<IProp>& type
   return true;
 }
 
-/** Interpret the constraint network `f` and, on success, deduce the constraints in `iprop` and
- * store the objective and the search strategies in `objective` and `strategies`.
- * `types` are the abstract types of `iprop` (and of its sub-domain).
- * On failure, `env`, `iprop`, `objective` and `strategies` are left unchanged.
- * `TellAlloc` is the allocator of the intermediate representation, which only lives for the
- * duration of the interpretation. */
-template <bool diagnose = false, class TellAlloc = battery::standard_allocator,
-  class IProp, class F, class Env, class Alloc>
-CUDA NI bool interpret_and_tell_cn(IProp& iprop, const lala::atypes<IProp>& types, const F& f, Env& env,
-  Objective& objective, SearchStrategies<Alloc>& strategies, IDiagnostics& diagnostics,
-  TellAlloc tell_alloc = TellAlloc{})
-{
-  auto snap = env.snapshot();
-  interpreted_cn<IProp, TellAlloc> intermediate(tell_alloc);
-  intermediate.objective = objective;
-  if(!interpret_cn_in<diagnose>(lala::typed(iprop, types), f, env, intermediate, diagnostics)) {
-    env.restore(snap);
-    return false;
-  }
-  iprop.deduce(intermediate.constraints);
-  objective = intermediate.objective;
-  for(int i = 0; i < intermediate.strategies.size(); ++i) {
-    strategies.push_back(StrategyType<Alloc>(intermediate.strategies[i], strategies.get_allocator()));
-  }
-  return true;
-}
 
 #endif

@@ -18,10 +18,10 @@ std::optional<AVar> interpret2(Env& env, const char* fzn) {
   Arena arena;
   EXPECT_TRUE(parse_flatzinc_str<standard_allocator>(fzn, arena, types));
   EXPECT_EQ(arena.roots().size(), 1);
-  STerm f(arena, arena.roots()[0]);
+  Ref f = arena.roots()[0];
   AVar avar;
   IDiagnostics diagnostics;
-  if(interpret_in(f, env, abstract_type_of(f, types), avar, diagnostics)) {
+  if(interpret_in(arena, f, env, abstract_type_of(arena, f, types), avar, diagnostics)) {
     return {avar};
   }
   else {
@@ -131,12 +131,12 @@ TEST(AST, VarEnv) {
 TEST(VarEnvInterpretation, ExistentialTypedByCaller) {
   VarEnv<standard_allocator> env;
   Arena arena;
-  STerm x(arena, arena.make_exists(SymID("x"), Sort<standard_allocator>(Sort<standard_allocator>::Int)));
+  Ref x = arena.make_exists(SymID("x"), Sort<standard_allocator>(Sort<standard_allocator>::Int));
   AVar avar;
   IDiagnostics diagnostics;
-  EXPECT_FALSE(interpret_in(x, env, UNTYPED, avar, diagnostics)); // No abstract element to declare it in.
+  EXPECT_FALSE(interpret_in(arena, x, env, UNTYPED, avar, diagnostics)); // No abstract element to declare it in.
   EXPECT_EQ(env.num_vars(), 0);
-  EXPECT_TRUE(interpret_in(x, env, 2, avar, diagnostics));
+  EXPECT_TRUE(interpret_in(arena, x, env, 2, avar, diagnostics));
   EXPECT_EQ(avar, AVar(2, 0));
   EXPECT_EQ(*(env.variable_of("x")->get().avar_of(2)), AVar(2, 0));
 }
@@ -149,20 +149,20 @@ TEST(VarEnvInterpretation, OccurrenceInSeveralElements) {
   AVar avar;
   IDiagnostics diagnostics;
   Arena arena;
-  STerm x_decl(arena, arena.make_exists(SymID("x"), S(S::Int)));
-  EXPECT_TRUE(interpret_in(x_decl, env, 0, avar, diagnostics));
-  EXPECT_TRUE(interpret_in(x_decl, env, 1, avar, diagnostics));
-  STerm x(arena, Ref::var(SymID("x")));
-  EXPECT_TRUE(interpret_in(x, env, 0, avar, diagnostics));
+  Ref x_decl = arena.make_exists(SymID("x"), S(S::Int));
+  EXPECT_TRUE(interpret_in(arena, x_decl, env, 0, avar, diagnostics));
+  EXPECT_TRUE(interpret_in(arena, x_decl, env, 1, avar, diagnostics));
+  Ref x = Ref::var(SymID("x"));
+  EXPECT_TRUE(interpret_in(arena, x, env, 0, avar, diagnostics));
   EXPECT_EQ(avar, AVar(0, 0));
-  EXPECT_TRUE(interpret_in(x, env, 1, avar, diagnostics));
+  EXPECT_TRUE(interpret_in(arena, x, env, 1, avar, diagnostics));
   EXPECT_EQ(avar, AVar(1, 0));
-  EXPECT_TRUE(interpret_in(x, env, UNTYPED, avar, diagnostics));
+  EXPECT_TRUE(interpret_in(arena, x, env, UNTYPED, avar, diagnostics));
   EXPECT_EQ(avar, AVar(0, 0));
-  EXPECT_TRUE(interpret_var_in(x, env, 1, avar, diagnostics));
+  EXPECT_TRUE(interpret_var_in(arena, x, env, 1, avar, diagnostics));
   EXPECT_EQ(avar, AVar(1, 0));
-  EXPECT_FALSE(interpret_in(x, env, 2, avar, diagnostics)); // Not declared in the element 2.
-  EXPECT_FALSE(interpret_in(STerm(arena, Ref::var(SymID("undeclared"))), env, 0, avar, diagnostics));
+  EXPECT_FALSE(interpret_in(arena, x, env, 2, avar, diagnostics)); // Not declared in the element 2.
+  EXPECT_FALSE(interpret_in(arena, Ref::var(SymID("undeclared")), env, 0, avar, diagnostics));
 }
 
 /** The abstract types given by `abstract(n)` come from the parser's side table, and override nothing else. */
@@ -172,13 +172,13 @@ TEST(VarEnvInterpretation, AbstractTypesFromTheParser) {
   Arena arena;
   ASSERT_TRUE(parse_flatzinc_str<standard_allocator>("var int: x :: abstract(1); var int: y;", arena, types));
   ASSERT_EQ(arena.roots().size(), 2);
-  STerm x(arena, arena.roots()[0]);
-  STerm y(arena, arena.roots()[1]);
+  Ref x = arena.roots()[0];
+  Ref y = arena.roots()[1];
   AVar avar;
   IDiagnostics diagnostics;
-  EXPECT_TRUE(interpret_in(x, env, abstract_type_of(x, types), avar, diagnostics));
+  EXPECT_TRUE(interpret_in(arena, x, env, abstract_type_of(arena, x, types), avar, diagnostics));
   EXPECT_EQ(avar, AVar(1, 0));
-  EXPECT_FALSE(interpret_in(y, env, abstract_type_of(y, types), avar, diagnostics)); // `y` has no abstract type.
-  EXPECT_TRUE(interpret_in(y, env, 0, avar, diagnostics));
+  EXPECT_FALSE(interpret_in(arena, y, env, abstract_type_of(arena, y, types), avar, diagnostics)); // `y` has no abstract type.
+  EXPECT_TRUE(interpret_in(arena, y, env, 0, avar, diagnostics));
   EXPECT_EQ(avar, AVar(0, 0));
 }

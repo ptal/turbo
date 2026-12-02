@@ -140,13 +140,13 @@ void test_ternarize(
   }
 
   for (size_t i = 0; i < a.roots().size(); ++i) {
-    STerm f(a, a.roots()[i]);
+    Ref f = a.roots()[i];
     // test the form of the formula
-    if (!::lala::is_extended_ternary_form(f)) {
-      bool allowed = (f.is(STerm::Seq) && !f.is_builtin())
-        || (f.is(STerm::Seq) && (f.op() == sig::MINIMIZE || f.op() == sig::MAXIMIZE || f.op() == sig::IN));
+    if (!::lala::is_extended_ternary_form(a, f)) {
+      bool allowed = (a.is_app(f) && !a.is_builtin(f))
+        || (a.is_app(f) && (a.op(f) == sig::MINIMIZE || a.op(f) == sig::MAXIMIZE || a.op(f) == sig::IN));
       if(!allowed) {
-        f.print(); printf("\n");
+        a.print(f, true); printf("\n");
       }
       EXPECT_TRUE(allowed);
     }

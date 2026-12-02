@@ -302,12 +302,11 @@ struct AbstractDomains {
 
 private:
   // We first try to interpret, and if it does not work, we interpret again with the diagnostics mode turned on.
-  template <class F>
-  CUDA bool interpret_and_diagnose_and_tell(const F& f) {
+  CUDA bool interpret_and_diagnose_and_tell(const FormulaArena<basic_allocator_type>& arena) {
     IDiagnostics diagnostics;
-    if(!interpret_and_tell_cn(*iprop, iprop_types, f, env, objective, strategies, diagnostics)) {
+    if(!interpret_and_tell_cn(*iprop, iprop_types, arena, env, objective, strategies, diagnostics)) {
       IDiagnostics diagnostics2;
-      interpret_and_tell_cn<true>(*iprop, iprop_types, f, env, objective, strategies, diagnostics2);
+      interpret_and_tell_cn<true>(*iprop, iprop_types, arena, env, objective, strategies, diagnostics2);
       diagnostics2.print();
       return false;
     }
@@ -315,12 +314,12 @@ private:
   }
 
 public:
-  template <class F>
-  CUDA bool interpret(const F& f) {
+  /** Interpret the formula held by `arena` (the conjunction of its roots). */
+  CUDA bool interpret(const FormulaArena<basic_allocator_type>& arena) {
     if(config.verbose_solving) {
       printf("%% Interpreting the formula...\n");
     }
-    if(!interpret_and_diagnose_and_tell(f)) {
+    if(!interpret_and_diagnose_and_tell(arena)) {
       return false;
     }
     if(config.print_ast) {
@@ -412,7 +411,7 @@ public:
   }
 
   // Given maximize(x), add the variable __MINIMIZE_OBJ with constraint __MINIMIZE_OBJ = -x, right after maximize(x).
-  void add_minimize_objective_var(Arena& arena, const typename Term<basic_allocator_type>::Existential& max_var) {
+  void add_minimize_objective_var(Arena& arena, const typename Arena::Existential& max_var) {
     battery::vector<Ref, basic_allocator_type> rs(basic_allocator);
     rs.reserve(arena.roots().size() + 2);
     for(size_t i = 0; i < arena.roots().size(); ++i) {
@@ -456,9 +455,9 @@ public:
       simplifier->initialize(num_vars, 0);
       return;
     }
-    // The TNF is the roots of the arena, read as terms: the simplifier edits them in place.
-    typename Term<basic_allocator_type>::Children tnf(arena, arena.roots());
-    simplifier->initialize_tnf(num_vars, tnf);
+    // The TNF is the roots of the arena: the simplifier edits them in place.
+    battery::span<const Ref> tnf = arena.roots();
+    simplifier->initialize_tnf(num_vars, arena, tnf);
     SimplifierStats preprocessing_stats;
     UB<bool> has_changed = true;
     GaussSeidelIteration fp_engine;
@@ -474,22 +473,22 @@ public:
         simplifier->meet_equivalence_classes();
       }
       has_changed.join(simplifier->algebraic_simplify(arena, preprocessing_stats));
-      simplifier->eliminate_entailed_constraints(tnf, preprocessing_stats,
-        [&](const auto& constraint) {
+      simplifier->eliminate_entailed_constraints(arena, tnf, preprocessing_stats,
+        [&](Ref constraint) {
           IDiagnostics diagnostics;
           typename IProp::template ask_type<basic_allocator_type> ask_value;
-          bool ok = interpret_ask_in(typed(*iprop, iprop_types), constraint, env, ask_value, diagnostics);
+          bool ok = interpret_ask_in(typed(*iprop, iprop_types), arena, constraint, env, ask_value, diagnostics);
           assert(ok);
           return ok && iprop->ask(ask_value);
         });
       // if(num_vars < 1000000) { // otherwise ICSE is too slow, needs to be improved.
-        has_changed.join(simplifier->i_cse(tnf, preprocessing_stats));
+        has_changed.join(simplifier->i_cse(arena, tnf, preprocessing_stats));
       // }
       if(has_changed) {
         simplifier->meet_equivalence_classes();
       }
       // In theory, this could be done only at the end, but as we are statistics freak, we do it at every iteration to know how many variables are eliminated at each step.
-      simplifier->eliminate_useless_variables(tnf, preprocessing_stats);
+      simplifier->eliminate_useless_variables(arena, tnf, preprocessing_stats);
     }
     print_preprocessing_stats(preprocessing_stats);
     simplifier->deinterpret(arena, true);
