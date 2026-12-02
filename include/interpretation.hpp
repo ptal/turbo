@@ -449,8 +449,8 @@ struct bound_logic;
 template <class VT, class Mem>
 struct bound_logic<LB<VT, Mem>> {
   constexpr static const bool is_lower_bound = true;
-  CUDA static constexpr Sig sig_order() { return ZGEQ; }
-  CUDA static constexpr Sig sig_strict_order() { return ZGT; }
+  CUDA static constexpr SymID sig_order() { return sig::ZGEQ; }
+  CUDA static constexpr SymID sig_strict_order() { return sig::ZGT; }
   /** The greatest value strictly below `v`, i.e. `x > v` is `x >= v+1` over the integers. */
   CUDA static constexpr VT strict(VT v) { return v + VT{1}; }
 };
@@ -458,8 +458,8 @@ struct bound_logic<LB<VT, Mem>> {
 template <class VT, class Mem>
 struct bound_logic<UB<VT, Mem>> {
   constexpr static const bool is_lower_bound = false;
-  CUDA static constexpr Sig sig_order() { return ZLEQ; }
-  CUDA static constexpr Sig sig_strict_order() { return ZLT; }
+  CUDA static constexpr SymID sig_order() { return sig::ZLEQ; }
+  CUDA static constexpr SymID sig_strict_order() { return sig::ZLT; }
   CUDA static constexpr VT strict(VT v) { return v - VT{1}; }
 };
 
@@ -506,25 +506,25 @@ namespace impl {
       return false;
     }
     if constexpr(is_tell) {
-      if(f.sig() == ZEQ || f.sig() == logic::sig_order()) {  // e.g., x <= 4 or x >= 4
+      if(f.op() == sig::ZEQ || f.op() == logic::sig_order()) {  // e.g., x <= 4 or x >= 4
         bound.meet(typename B::basic_type(k));
       }
-      else if(f.sig() == logic::sig_strict_order()) {  // e.g., x < 4 or x > 4
+      else if(f.op() == logic::sig_strict_order()) {  // e.g., x < 4 or x > 4
         bound.meet(typename B::basic_type(logic::strict(k)));
       }
       else {
-        RETURN_INTERPRETATION_ERROR("The symbol `" + fstring<F>(string_of_sig(f.sig())) + "` is not supported in the tell language of this universe.");
+        RETURN_INTERPRETATION_ERROR("The symbol `" + fstring<F>(string_of_sig(f.op())) + "` is not supported in the tell language of this universe.");
       }
     }
     else {
-      if(f.sig() == logic::sig_order()) {
+      if(f.op() == logic::sig_order()) {
         bound.meet(typename B::basic_type(k));
       }
-      else if(f.sig() == ZNEQ || f.sig() == logic::sig_strict_order()) {
+      else if(f.op() == sig::ZNEQ || f.op() == logic::sig_strict_order()) {
         bound.meet(typename B::basic_type(logic::strict(k)));
       }
       else {
-        RETURN_INTERPRETATION_ERROR("The symbol `" + fstring<F>(string_of_sig(f.sig())) + "` is not supported in the ask language of this universe.");
+        RETURN_INTERPRETATION_ERROR("The symbol `" + fstring<F>(string_of_sig(f.op())) + "` is not supported in the ask language of this universe.");
       }
     }
     return true;
@@ -589,7 +589,7 @@ CUDA NI bool interpret_tell_in(const F& f, const Env&, B& tell, IDiagnostics& di
     return impl::interpret_bound_type<diagnose>(f, tell, diagnostics);
   }
   else if(f.is_binary() && f.seq(0).is_variable() && f.seq(1).is_constant()) {
-    if(f.sig() == IN) {
+    if(f.op() == sig::IN) {
       return impl::interpret_bound_set<diagnose>(f, tell, diagnostics);
     }
     else {
@@ -713,33 +713,33 @@ namespace impl {
   }
 
   template<bool diagnose, class F, size_t N, class Mem, class T>
-  CUDA NI bool interpret_tell_x_op_k_bitset(const F& f, logic_int k, Sig sig, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
+  CUDA NI bool interpret_tell_x_op_k_bitset(const F& f, logic_int k, SymID sig, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
     using A = NBitset<N, Mem, T>;
     using basic_type = typename A::basic_type;
     const char* name = A::name;
-    if(sig == ZLT) {
-      return interpret_tell_x_op_k_bitset<diagnose>(f, k-1, ZLEQ, tell, diagnostics);
+    if(sig == sig::ZLT) {
+      return interpret_tell_x_op_k_bitset<diagnose>(f, k-1, sig::ZLEQ, tell, diagnostics);
     }
-    else if(sig == ZGT) {
-      return interpret_tell_x_op_k_bitset<diagnose>(f, k+1, ZGEQ, tell, diagnostics);
+    else if(sig == sig::ZGT) {
+      return interpret_tell_x_op_k_bitset<diagnose>(f, k+1, sig::ZGEQ, tell, diagnostics);
     }
     else if(k < 0 || k >= A::capacity() - 2) {
-      if((k == -1 && sig == ZLEQ) || (k == A::capacity() - 2 && sig == ZGEQ)) {
+      if((k == -1 && sig == sig::ZLEQ) || (k == A::capacity() - 2 && sig == sig::ZGEQ)) {
         // this is fine because x <= -1 and x >= n-2 can be represented exactly.
       }
       else {
         INTERPRETATION_WARNING("Constraint `x <op> k` is over-approximated because `k` is not representable in the bitset. Note that for a bitset of size `n`, the only values representable exactly are in the interval `[0, n-3]` because two bits are used to represent all negative values and all values exceeding the size of the bitset.");
-        // If it is ZNEQ, we can't give a better approximation than top.
-        if(sig == ZNEQ) {
+        // If it is sig::ZNEQ, we can't give a better approximation than top.
+        if(sig == sig::ZNEQ) {
           return true;
         }
       }
     }
     switch(sig) {
-      case ZEQ: tell.meet(basic_type(k, k)); break;
-      case ZNEQ: tell.meet(basic_type(k, k).complement()); break;
-      case ZLEQ: tell.meet(basic_type(-1, k)); break;
-      case ZGEQ: tell.meet(basic_type(k, A::capacity())); break;
+      case sig::ZEQ: tell.meet(basic_type(k, k)); break;
+      case sig::ZNEQ: tell.meet(basic_type(k, k).complement()); break;
+      case sig::ZLEQ: tell.meet(basic_type(-1, k)); break;
+      case sig::ZGEQ: tell.meet(basic_type(k, A::capacity())); break;
       default: RETURN_INTERPRETATION_ERROR("This symbol is not supported.");
     }
     return true;
@@ -748,11 +748,11 @@ namespace impl {
   template<bool diagnose, bool negated, class F, size_t N, class Mem, class T>
   CUDA NI bool interpret_binary_bitset(const F& f, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
     const char* name = NBitset<N, Mem, T>::name;
-    if(f.sig() == IN) {
+    if(f.op() == sig::IN) {
       return interpret_tell_set_bitset<diagnose, negated>(f, f.seq(1), tell, diagnostics);
     }
     else if(f.seq(1).is(F::Z) || f.seq(1).is(F::B)) {
-      return interpret_tell_x_op_k_bitset<diagnose>(f, f.seq(1).to_z(), f.sig(), tell, diagnostics);
+      return interpret_tell_x_op_k_bitset<diagnose>(f, f.seq(1).to_z(), f.op(), tell, diagnostics);
     }
     else {
       RETURN_INTERPRETATION_ERROR("Only integer and Boolean constants are supported in NBitset.");
@@ -772,7 +772,7 @@ CUDA NI bool interpret_tell_in(const F& f, const Env& env, NBitset<N, Mem, T>& t
   if(f.is(F::E)) {
     return impl::interpret_existential_bitset<diagnose>(f, tell, diagnostics);
   }
-  else if(f.is_unary() && f.sig() == NOT && f.seq(0).is_binary()) {
+  else if(f.is_unary() && f.op() == sig::NOT && f.seq(0).is_binary()) {
     return impl::interpret_binary_bitset<diagnose, true>(f.seq(0), tell, diagnostics);
   }
   else if(f.is_binary() && f.seq(0).is_variable() && f.seq(1).is_constant()) {
@@ -850,10 +850,10 @@ CUDA NI bool interpret_ask_in(const F& f, const Env& env, ZInterval<VT, Mem>& k,
   using basic_type = typename A::basic_type;
   const char* name = A::name;
   basic_type itv = basic_type::top();
-  if(f.is_binary() && f.sig() == ZNEQ) {
+  if(f.is_binary() && f.op() == sig::ZNEQ) {
     return interpret_ask_in<diagnose>(f, env, k.lb(), diagnostics);
   }
-  else if(f.is_binary() && f.sig() == ZEQ) {
+  else if(f.is_binary() && f.op() == sig::ZEQ) {
     CALL_WITH_ERROR_CONTEXT_WITH_MERGE(
       "When interpreting equality, the underlying bounds LB and UB failed to agree on the same value.",
       (interpret_tell_in<diagnose>(f, env, itv.lb(), diagnostics) &&
@@ -861,7 +861,7 @@ CUDA NI bool interpret_ask_in(const F& f, const Env& env, ZInterval<VT, Mem>& k,
        itv.lb().load() == itv.ub().load()),
       (k.meet(itv)));
   }
-  else if(f.is_binary() && f.sig() == IN && f.seq(0).is_variable()
+  else if(f.is_binary() && f.op() == sig::IN && f.seq(0).is_variable()
    && f.seq(1).is(F::S) && f.seq(1).s().size() == 1)
   {
     // Copies: with a `Term`, `s()[0]` is a temporary.
@@ -871,11 +871,11 @@ CUDA NI bool interpret_ask_in(const F& f, const Env& env, ZInterval<VT, Mem>& k,
     if(lb == ub) {
       CALL_WITH_ERROR_CONTEXT(
         "Failed to interpret the decomposition of set membership `x in {[v..v]}` into equality `x == v`.",
-        (interpret_ask_in<diagnose>(make_binary_like(f.seq(0), ZEQ, lb, scratch), env, k, diagnostics)));
+        (interpret_ask_in<diagnose>(make_binary_like(f.seq(0), sig::ZEQ, lb, scratch), env, k, diagnostics)));
     }
     // An interval of sets is an interval of the inclusion order.
-    Sig geq_sig = lb.is(F::S) ? SUPSETEQ : instantiate_op(GEQ, lb);
-    Sig leq_sig = ub.is(F::S) ? SUBSETEQ : instantiate_op(LEQ, ub);
+    SymID geq_sig = lb.is(F::S) ? sig::SUPSETEQ : instantiate_op(sig::GEQ, lb);
+    SymID leq_sig = ub.is(F::S) ? sig::SUBSETEQ : instantiate_op(sig::LEQ, ub);
     CALL_WITH_ERROR_CONTEXT_WITH_MERGE(
       "Failed to interpret the decomposition of set membership `x in {[l..u]}` into `x >= l /\\ x <= u`.",
       (interpret_ask_in<diagnose>(make_binary_like(f.seq(0), geq_sig, lb, scratch), env, itv.lb(), diagnostics) &&
@@ -916,7 +916,7 @@ NI Ref deinterpret_in(const ZInterval<VT, Mem>& a, AVar x, const Env& env, Formu
     return deinterpret_in(a.lb(), x, env, arena);
   }
   Ref set = arena.make_set({deinterpret_constant(a.lb(), arena), deinterpret_constant(a.ub(), arena)});
-  return arena.make(IN, {Ref::var(env.name_of(x)), set});
+  return arena.make(sig::IN, {Ref::var(env.name_of(x)), set});
 }
 
 /** Deinterpret the interval to a logical constant, taken from the lower bound.
@@ -963,7 +963,7 @@ CUDA bool ginterpret_in(const A& a, const F& f, Env& env, I& intermediate, IDiag
       RETURN_INTERPRETATION_ERROR("Bot is not preserved, hence we cannot under-approximate `true` in this abstract domain.");
     }
   }
-  else if(f.is(F::Seq) && f.sig() == AND) {
+  else if(f.is(F::Seq) && f.op() == sig::AND) {
     if constexpr(kind == IKind::ASK || lattice_properties<A>::preserve_meet) {
       for(int i = 0; i < f.seq().size(); ++i) {
         if(!ginterpret_in<kind, diagnose>(a, f.seq(i), env, intermediate, diagnostics)) {
@@ -999,7 +999,7 @@ CUDA bool ginterpret_in(const F& f, const Env& env, U& value, IDiagnostics& diag
     }
   }
   else if(f.is(F::Seq)) {
-    if(f.sig() == AND) {
+    if(f.op() == sig::AND) {
       if constexpr(kind == IKind::ASK || lattice_properties<U>::preserve_meet) {
         for(int i = 0; i < f.seq().size(); ++i) {
           if(!ginterpret_in<kind, diagnose>(f.seq(i), env, value, diagnostics)) {
@@ -1012,7 +1012,7 @@ CUDA bool ginterpret_in(const F& f, const Env& env, U& value, IDiagnostics& diag
         RETURN_INTERPRETATION_ERROR("Meet is not preserved, hence we cannot over-approximate conjunctions in this abstract universe.");
       }
     }
-    else if(f.sig() == OR) {
+    else if(f.op() == sig::OR) {
       if constexpr(kind == IKind::TELL || lattice_properties<U>::preserve_join) {
         using U2 = typename U::basic_type;
         U2 join_value = U2::bot();
@@ -1269,7 +1269,7 @@ NI Ref deinterpret_in(const Typed<VStore<U, Alloc>>& store, const Env& env, Form
     seq.push_back(arena.make_exists(env.name_of(v), env.sort_of(v)));
     seq.push_back(impl::deinterpret_var_store(store, v, (*store)[i], env, arena));
   }
-  return arena.make(AND, battery::span<const Ref>(seq.data(), seq.size()));
+  return arena.make(sig::AND, battery::span<const Ref>(seq.data(), seq.size()));
 }
 
 template<class I, class Env, class U, class Alloc, class FAlloc>
@@ -1285,7 +1285,7 @@ NI Ref deinterpret_in(const Typed<VStore<U, Alloc>>& store, const I& intermediat
     for(int i = 0; i < intermediate.size(); ++i) {
       seq.push_back(impl::deinterpret_var_dom_store(store, intermediate[i], env, arena));
     }
-    return arena.make(AND, battery::span<const Ref>(seq.data(), seq.size()));
+    return arena.make(sig::AND, battery::span<const Ref>(seq.data(), seq.size()));
   }
 }
 
@@ -1298,21 +1298,19 @@ namespace impl {
   CUDA bool interpret_formula_pir(const Typed<PIR<A, Alloc>>& pir, const F& f, Env& env, Intermediate& intermediate, IDiagnostics& diagnostics) {
     const char* name = PIR<A, Alloc>::name;
     if(f.is_binary()) {
-      Sig sig = f.sig();
+      SymID sig = f.op();
       // Expect constraint of the form X = Y <OP> Z, or Y <OP> Z = X.
       int left = f.seq(0).is_binary() ? 1 : 0;
       int right = f.seq(1).is_binary() ? 1 : 0;
-      if((sig == ZEQ || sig == EQUIV)  && (left + right == 1)) {
+      if((sig == sig::ZEQ || sig == sig::EQUIV)  && (left + right == 1)) {
         const auto& X = f.seq(left);
         const auto& Y = f.seq(right).seq(0);
         const auto& Z = f.seq(right).seq(1);
-        bytecode_type bytecode;
-        bytecode.op = f.seq(right).sig();
-        if(X.is_variable() && Y.is_variable() && Z.is_variable() &&
-          (bytecode.op == ZADD || bytecode.op == ZMUL || ::lala::is_z_division(bytecode.op)
-          || bytecode.op == ZMIN || bytecode.op == ZMAX
-          || bytecode.op == ZEQ || bytecode.op == ZLEQ))
-        {
+        // The operators supported by the bytecode (`PIROp`): +, *, min, max, the integer divisions, = and <=.
+        std::optional<PIROp> op = pir_op_of(f.seq(right).op());
+        if(X.is_variable() && Y.is_variable() && Z.is_variable() && op.has_value()) {
+          bytecode_type bytecode;
+          bytecode.op = *op;
           // The variables are resolved in the sub-domain, and the bytecode stores their indices.
           AVar x, y, z;
           if( interpret_var_in<diagnose>(X, env, pir.types.sub.aty, x, diagnostics)
@@ -1373,8 +1371,8 @@ namespace impl {
     Ref X = Ref::var(env.name_of(AVar(sub_aty, bytecode.x)));
     Ref Y = Ref::var(env.name_of(AVar(sub_aty, bytecode.y)));
     Ref Z = Ref::var(env.name_of(AVar(sub_aty, bytecode.z)));
-    Ref rhs = arena.make(bytecode.op, {Y, Z});
-    return arena.make(ZEQ, {X, rhs});
+    Ref rhs = arena.make(symbol_of(bytecode.op), {Y, Z});
+    return arena.make(sig::ZEQ, {X, rhs});
   }
 }
 
@@ -1389,7 +1387,7 @@ NI Ref deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const Env& env, bool remo
     }
     seq.push_back(impl::deinterpret_bytecode(pir, pir->load_deduce(i), env, arena));
   }
-  return arena.make(AND, battery::span<const Ref>(seq.data(), seq.size()));
+  return arena.make(sig::AND, battery::span<const Ref>(seq.data(), seq.size()));
 }
 
 template<class Env, class A, class Alloc, class FAlloc>
@@ -1405,7 +1403,7 @@ NI Ref deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const I& intermediate, co
   for(int i = 0; i < intermediate.bytecodes.size(); ++i) {
     seq.push_back(impl::deinterpret_bytecode(pir, intermediate.bytecodes[i], env, arena));
   }
-  return arena.make(AND, battery::span<const Ref>(seq.data(), seq.size()));
+  return arena.make(sig::AND, battery::span<const Ref>(seq.data(), seq.size()));
 }
 
 } // namespace lala
@@ -1416,8 +1414,7 @@ NI Ref deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const I& intermediate, co
  * ------------------------------------------------------------------------------------------- */
 
 /** The diagnostics macros (`RETURN_INTERPRETATION_ERROR`, ...) name `IDiagnostics` unqualified.
- * We only import that one name: a `using namespace lala` at this scope would make the `Sig`
- * enumerators (`LT`, `GT`, `EQ`, `IN`, ...) ambiguous with the XCSP3 parser's own constants. */
+ * We only import that one name, so that this global section names the rest of `lala` explicitly. */
 using lala::IDiagnostics;
 
 /** The result of interpreting a constraint network: the constraints to be told to the
@@ -1450,7 +1447,7 @@ struct interpreted_cn {
 template <bool diagnose = false, class F, class Env>
 CUDA NI bool interpret_objective(const F& f, Env& env, lala::AType store_aty, Objective& objective, IDiagnostics& diagnostics) {
   const char* name = "Objective";
-  assert(f.is(F::Seq) && (f.sig() == lala::MINIMIZE || f.sig() == lala::MAXIMIZE));
+  assert(f.is(F::Seq) && (f.op() == lala::sig::MINIMIZE || f.op() == lala::sig::MAXIMIZE));
   if(f.seq(0).is_variable()) {
     if(!objective.is_satisfaction()) {
       RETURN_INTERPRETATION_ERROR("Multi-objective optimization is not supported.");
@@ -1459,7 +1456,7 @@ CUDA NI bool interpret_objective(const F& f, Env& env, lala::AType store_aty, Ob
     if(!lala::interpret_var_in<diagnose>(f.seq(0), env, store_aty, x, diagnostics)) {
       return false;
     }
-    objective = Objective(x, f.sig() == lala::MINIMIZE);
+    objective = Objective(x, f.op() == lala::sig::MINIMIZE);
     return true;
   }
   // If the objective variable is already fixed to a constant, we ignore this predicate.
@@ -1533,7 +1530,7 @@ CUDA NI bool interpret_cn_in(const lala::Typed<IProp>& iprop, const F& f, Env& e
   if(f.is_true()) {
     return true;
   }
-  else if(f.is(F::Seq) && f.sig() == lala::AND) {
+  else if(f.is(F::Seq) && f.op() == lala::sig::AND) {
     for(int i = 0; i < f.seq().size(); ++i) {
       if(!interpret_cn_in<diagnose>(iprop, f.seq(i), env, intermediate, diagnostics)) {
         return false;
@@ -1541,7 +1538,7 @@ CUDA NI bool interpret_cn_in(const lala::Typed<IProp>& iprop, const F& f, Env& e
     }
     return true;
   }
-  else if(f.is(F::Seq) && (f.sig() == lala::MINIMIZE || f.sig() == lala::MAXIMIZE)) {
+  else if(f.is(F::Seq) && (f.op() == lala::sig::MINIMIZE || f.op() == lala::sig::MAXIMIZE)) {
     return interpret_objective<diagnose>(f, env, lala::store_aty_of(iprop.types), intermediate.objective, diagnostics);
   }
   else if(f.is(F::Seq) && f.op() == "search") {

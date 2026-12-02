@@ -69,10 +69,10 @@ void name_temporaries(Arena& a) {
 bool contains(const Arena& expected, Arena& a, Ref r)
 {
   Ref reversed = r;
-  if(a.is_app_of(r, ZEQ) && a.arity(r) == 2) {
+  if(a.is_app_of(r, sig::ZEQ) && a.arity(r) == 2) {
     Ref l = a.child(r, 0);
     Ref rhs = a.child(r, 1);
-    reversed = a.make(ZEQ, {rhs, l});
+    reversed = a.make(sig::ZEQ, {rhs, l});
   }
   for(Ref e : expected.roots()) {
     if(expected.equal(e, a, r) || expected.equal(e, a, reversed)) {
@@ -144,7 +144,7 @@ void test_ternarize(
     // test the form of the formula
     if (!::lala::is_extended_ternary_form(f)) {
       bool allowed = (f.is(STerm::Seq) && !f.is_builtin())
-        || (f.is(STerm::Seq) && (f.sig() == MINIMIZE || f.sig() == MAXIMIZE || f.sig() == IN));
+        || (f.is(STerm::Seq) && (f.op() == sig::MINIMIZE || f.op() == sig::MAXIMIZE || f.op() == sig::IN));
       if(!allowed) {
         f.print(); printf("\n");
       }

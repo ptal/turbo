@@ -418,13 +418,13 @@ public:
     for(size_t i = 0; i < arena.roots().size(); ++i) {
       Ref r = arena.roots()[i];
       rs.push_back(r);
-      if(arena.is_app_of(r, Sig::MAXIMIZE) && arena.child(r, 0).is_var()) {
+      if(arena.is_app_of(r, sig::MAXIMIZE) && arena.child(r, 0).is_var()) {
         SymID minimize_obj("__MINIMIZE_OBJ");
         const auto& sort = battery::get<1>(max_var);
         Ref x = arena.child(r, 0);
         rs.push_back(arena.make_exists(minimize_obj, sort));
-        Ref neg = arena.make(sort.is_real() ? Sig::RNEG : Sig::ZNEG, {x});
-        rs.push_back(arena.make(sort.is_real() ? Sig::REQ : Sig::ZEQ, {Ref::var(minimize_obj), neg}));
+        Ref neg = arena.make(sort.is_real() ? sig::RNEG : sig::ZNEG, {x});
+        rs.push_back(arena.make(sort.is_real() ? sig::REQ : sig::ZEQ, {Ref::var(minimize_obj), neg}));
       }
     }
     arena.set_roots(battery::span<const Ref>(rs.data(), rs.size()));
@@ -672,8 +672,8 @@ private:
   }
 
   struct TCNStatistics {
-    std::unordered_map<Sig, size_t> ops;
-    std::unordered_map<Sig, size_t> reified_predicates;
+    std::unordered_map<SymID, size_t> ops;
+    std::unordered_map<SymID, size_t> reified_predicates;
     std::vector<size_t> vars_occurrences;
 
     std::unordered_map<size_t, size_t> histogram_assigned_vars_degree;
@@ -714,27 +714,28 @@ private:
        * Here, we check the domain of the variable `x` to see if it is a singleton domain or not, in order to decide whether we have a reified predicate or not.
        */
       auto xdom = iprop->project(bytecode.x);
+      SymID op = symbol_of(bytecode.op);
       // = and <= cases.
-      if(is_arithmetic_comparison(bytecode.op)) {
+      if(is_arithmetic_comparison(op)) {
         // Not reified case.
         if(xdom.lb().load() == xdom.ub().load()) {
           // Negated case.
           if(xdom.lb().load() == 0) {
-            stats_tcn.ops[negate_arithmetic_comparison(bytecode.op)]++;
+            stats_tcn.ops[negate_arithmetic_comparison(op)]++;
           }
           else {
-            stats_tcn.ops[bytecode.op]++;
+            stats_tcn.ops[op]++;
           }
         }
         // Reified case.
         else {
-          stats_tcn.ops[bytecode.op]++;
-          stats_tcn.reified_predicates[bytecode.op]++;
+          stats_tcn.ops[op]++;
+          stats_tcn.reified_predicates[op]++;
         }
       }
       // Arithmetic operators case.
       else {
-        stats_tcn.ops[bytecode.op]++;
+        stats_tcn.ops[op]++;
       }
     }
     for(size_t i = 0; i < store->vars(); ++i) {

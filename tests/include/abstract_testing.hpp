@@ -42,7 +42,7 @@ inline AType abstract_type_of(const STerm& f, const AbstractTypes& types) {
 
 /** The conjunction of the roots of `arena`, as one term: the interpretation functions take a single formula. */
 inline Ref conjunction_of_roots(Arena& arena) {
-  return arena.make(AND, arena.roots());
+  return arena.make(sig::AND, arena.roots());
 }
 
 /** Parse `fzn` into `arena`, ternarize it (if `ternarize_formula`) and normalize it, as the solver does before interpreting.
