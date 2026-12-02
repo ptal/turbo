@@ -10,7 +10,7 @@
 #include "lala/logic/ternarize.hpp"
 #include "lala/lb.hpp"
 #include "lala/ub.hpp"
-#include "lala/logic/formula_arena.hpp"
+#include "lala/logic/ast.hpp"
 #include "lala/flatzinc_parser.hpp"
 
 #include "interpretation.hpp"
