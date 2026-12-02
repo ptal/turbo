@@ -143,7 +143,7 @@ void test_ternarize(
     STerm f(a, a.roots()[i]);
     // test the form of the formula
     if (!::lala::is_extended_ternary_form(f)) {
-      bool allowed = f.is(STerm::ESeq)
+      bool allowed = (f.is(STerm::Seq) && !f.is_builtin())
         || (f.is(STerm::Seq) && (f.sig() == MINIMIZE || f.sig() == MAXIMIZE || f.sig() == IN));
       if(!allowed) {
         f.print(); printf("\n");

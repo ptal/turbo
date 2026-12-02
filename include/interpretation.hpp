@@ -1476,16 +1476,18 @@ CUDA NI bool interpret_objective(const F& f, Env& env, lala::AType store_aty, Ob
 template <bool diagnose = false, class F, class Env, class Alloc>
 CUDA NI bool interpret_strategy(const F& f, Env& env, lala::AType store_aty, StrategyType<Alloc>& strat, IDiagnostics& diagnostics) {
   const char* name = "SearchStrategy";
-  if(!(f.is(F::ESeq)
-    && f.eseq().size() >= 2
-    && f.esig() == "search"
-    && f.eseq()[0].is(F::ESeq) && f.eseq()[0].eseq().size() == 0
-    && f.eseq()[1].is(F::ESeq) && f.eseq()[1].eseq().size() == 0))
+  // The variable and value orders are nullary extended symbols, e.g., `input_order`.
+  auto is_order = [](const F& t) { return t.is(F::Seq) && !t.is_builtin() && t.arity() == 0; };
+  if(!(f.is(F::Seq)
+    && f.op() == "search"
+    && f.arity() >= 2
+    && is_order(f.seq(0))
+    && is_order(f.seq(1))))
   {
     RETURN_INTERPRETATION_ERROR("A search strategy must be a predicate of the form `search(input_order, indomain_min, x1, ..., xN)`.");
   }
-  const auto& var_order_str = f.eseq()[0].esig();
-  const auto& val_order_str = f.eseq()[1].esig();
+  lala::SymID var_order_str = f.seq(0).op();
+  lala::SymID val_order_str = f.seq(1).op();
   if(var_order_str == "input_order") { strat.var_order = VariableOrder::INPUT_ORDER; }
   else if(var_order_str == "first_fail") { strat.var_order = VariableOrder::FIRST_FAIL; }
   else if(var_order_str == "anti_first_fail") { strat.var_order = VariableOrder::ANTI_FIRST_FAIL; }
@@ -1506,14 +1508,14 @@ CUDA NI bool interpret_strategy(const F& f, Env& env, lala::AType store_aty, Str
   else {
     RETURN_INTERPRETATION_ERROR("This value order strategy is unsupported.");
   }
-  for(int i = 2; i < f.eseq().size(); ++i) {
-    if(f.eseq(i).is(F::LV)) {
+  for(int i = 2; i < f.arity(); ++i) {
+    if(f.seq(i).is(F::LV)) {
       strat.vars.push_back(lala::AVar{});
-      if(!lala::interpret_var_in<diagnose>(f.eseq(i), env, store_aty, strat.vars.back(), diagnostics)) {
+      if(!lala::interpret_var_in<diagnose>(f.seq(i), env, store_aty, strat.vars.back(), diagnostics)) {
         return false;
       }
     }
-    else if(lala::num_vars(f.eseq(i)) > 0) {
+    else if(lala::num_vars(f.seq(i)) > 0) {
       RETURN_INTERPRETATION_ERROR("The predicate `search` only supports variables or constants, but an expression containing a variable was passed to it.");
     }
     // Ignore constant expressions.
@@ -1542,7 +1544,7 @@ CUDA NI bool interpret_cn_in(const lala::Typed<IProp>& iprop, const F& f, Env& e
   else if(f.is(F::Seq) && (f.sig() == lala::MINIMIZE || f.sig() == lala::MAXIMIZE)) {
     return interpret_objective<diagnose>(f, env, lala::store_aty_of(iprop.types), intermediate.objective, diagnostics);
   }
-  else if(f.is(F::ESeq) && f.esig() == "search") {
+  else if(f.is(F::Seq) && f.op() == "search") {
     StrategyType<Alloc> strat(intermediate.get_allocator());
     if(!interpret_strategy<diagnose>(f, env, lala::store_aty_of(iprop.types), strat, diagnostics)) {
       return false;
