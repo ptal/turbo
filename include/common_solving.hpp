@@ -412,21 +412,21 @@ public:
 
   // Given maximize(x), add the variable __MINIMIZE_OBJ with constraint __MINIMIZE_OBJ = -x, right after maximize(x).
   void add_minimize_objective_var(Arena& arena, const typename Arena::Existential& max_var) {
-    battery::vector<Ref, basic_allocator_type> rs(basic_allocator);
+    battery::vector<Term, basic_allocator_type> rs(basic_allocator);
     rs.reserve(arena.roots().size() + 2);
     for(size_t i = 0; i < arena.roots().size(); ++i) {
-      Ref r = arena.roots()[i];
+      Term r = arena.roots()[i];
       rs.push_back(r);
       if(arena.is_app_of(r, sig::MAXIMIZE) && arena.child(r, 0).is_var()) {
         SymID minimize_obj("__MINIMIZE_OBJ");
         const auto& sort = battery::get<1>(max_var);
-        Ref x = arena.child(r, 0);
+        Term x = arena.child(r, 0);
         rs.push_back(arena.make_exists(minimize_obj, sort));
-        Ref neg = arena.make(sort.is_real() ? sig::RNEG : sig::ZNEG, {x});
-        rs.push_back(arena.make(sort.is_real() ? sig::REQ : sig::ZEQ, {Ref::var(minimize_obj), neg}));
+        Term neg = arena.make(sort.is_real() ? sig::RNEG : sig::ZNEG, {x});
+        rs.push_back(arena.make(sort.is_real() ? sig::REQ : sig::ZEQ, {Term::var(minimize_obj), neg}));
       }
     }
-    arena.set_roots(battery::span<const Ref>(rs.data(), rs.size()));
+    arena.set_roots(battery::span<const Term>(rs.data(), rs.size()));
   }
 
   void print_preprocessing_stats(const SimplifierStats& preprocessing_stats) const {
@@ -440,7 +440,7 @@ public:
   /** The preprocessing of the formula held by `arena`: each stage rewrites the formula in place. */
   void preprocess_tcn(Arena& arena) {
     ternarize(arena, VarEnv<BasicAllocator>(), {0,1,2});
-    battery::vector<Ref, basic_allocator_type> extra(basic_allocator);
+    battery::vector<Term, basic_allocator_type> extra(basic_allocator);
     normalize(arena, extra);
     size_t num_vars = num_quantified_vars(arena);
     allocate(num_vars, true);
@@ -456,7 +456,7 @@ public:
       return;
     }
     // The TNF is the roots of the arena: the simplifier edits them in place.
-    battery::span<const Ref> tnf = arena.roots();
+    battery::span<const Term> tnf = arena.roots();
     simplifier->initialize_tnf(num_vars, arena, tnf);
     SimplifierStats preprocessing_stats;
     UB<bool> has_changed = true;
@@ -474,7 +474,7 @@ public:
       }
       has_changed.join(simplifier->algebraic_simplify(arena, preprocessing_stats));
       simplifier->eliminate_entailed_constraints(arena, tnf, preprocessing_stats,
-        [&](Ref constraint) {
+        [&](Term constraint) {
           IDiagnostics diagnostics;
           typename IProp::template ask_type<basic_allocator_type> ask_value;
           bool ok = interpret_ask_in(typed(*iprop, iprop_types), arena, constraint, env, ask_value, diagnostics);

@@ -18,7 +18,7 @@ std::optional<AVar> interpret2(Env& env, const char* fzn) {
   Arena arena;
   EXPECT_TRUE(parse_flatzinc_str<standard_allocator>(fzn, arena, types));
   EXPECT_EQ(arena.roots().size(), 1);
-  Ref f = arena.roots()[0];
+  Term f = arena.roots()[0];
   AVar avar;
   IDiagnostics diagnostics;
   if(interpret_in(arena, f, env, abstract_type_of(arena, f, types), avar, diagnostics)) {
@@ -131,7 +131,7 @@ TEST(AST, VarEnv) {
 TEST(VarEnvInterpretation, ExistentialTypedByCaller) {
   VarEnv<standard_allocator> env;
   Arena arena;
-  Ref x = arena.make_exists(SymID("x"), Sort<standard_allocator>(Sort<standard_allocator>::Int));
+  Term x = arena.make_exists(SymID("x"), Sort<standard_allocator>(Sort<standard_allocator>::Int));
   AVar avar;
   IDiagnostics diagnostics;
   EXPECT_FALSE(interpret_in(arena, x, env, UNTYPED, avar, diagnostics)); // No abstract element to declare it in.
@@ -149,10 +149,10 @@ TEST(VarEnvInterpretation, OccurrenceInSeveralElements) {
   AVar avar;
   IDiagnostics diagnostics;
   Arena arena;
-  Ref x_decl = arena.make_exists(SymID("x"), S(S::Int));
+  Term x_decl = arena.make_exists(SymID("x"), S(S::Int));
   EXPECT_TRUE(interpret_in(arena, x_decl, env, 0, avar, diagnostics));
   EXPECT_TRUE(interpret_in(arena, x_decl, env, 1, avar, diagnostics));
-  Ref x = Ref::var(SymID("x"));
+  Term x = Term::var(SymID("x"));
   EXPECT_TRUE(interpret_in(arena, x, env, 0, avar, diagnostics));
   EXPECT_EQ(avar, AVar(0, 0));
   EXPECT_TRUE(interpret_in(arena, x, env, 1, avar, diagnostics));
@@ -162,7 +162,7 @@ TEST(VarEnvInterpretation, OccurrenceInSeveralElements) {
   EXPECT_TRUE(interpret_var_in(arena, x, env, 1, avar, diagnostics));
   EXPECT_EQ(avar, AVar(1, 0));
   EXPECT_FALSE(interpret_in(arena, x, env, 2, avar, diagnostics)); // Not declared in the element 2.
-  EXPECT_FALSE(interpret_in(arena, Ref::var(SymID("undeclared")), env, 0, avar, diagnostics));
+  EXPECT_FALSE(interpret_in(arena, Term::var(SymID("undeclared")), env, 0, avar, diagnostics));
 }
 
 /** The abstract types given by `abstract(n)` come from the parser's side table, and override nothing else. */
@@ -172,8 +172,8 @@ TEST(VarEnvInterpretation, AbstractTypesFromTheParser) {
   Arena arena;
   ASSERT_TRUE(parse_flatzinc_str<standard_allocator>("var int: x :: abstract(1); var int: y;", arena, types));
   ASSERT_EQ(arena.roots().size(), 2);
-  Ref x = arena.roots()[0];
-  Ref y = arena.roots()[1];
+  Term x = arena.roots()[0];
+  Term y = arena.roots()[1];
   AVar avar;
   IDiagnostics diagnostics;
   EXPECT_TRUE(interpret_in(arena, x, env, abstract_type_of(arena, x, types), avar, diagnostics));

@@ -22,24 +22,24 @@ using Itv = ZInterval<int>;
 using IStore = VStore<Itv, standard_allocator>;
 
 /** `r` where the variables are renamed by `names` (new terms are built only where something is renamed). */
-Ref rename(Arena& a, Ref r, const std::unordered_map<SymID, SymID>& names) {
+Term rename(Arena& a, Term r, const std::unordered_map<SymID, SymID>& names) {
   if(r.is_var()) {
     auto it = names.find(r.var());
-    return it == names.end() ? r : Ref::var(it->second);
+    return it == names.end() ? r : Term::var(it->second);
   }
   else if(a.is_exists(r)) {
     auto it = names.find(a.exists_var(r));
     return it == names.end() ? r : a.make_exists(it->second, a.exists_sort(r));
   }
   else if(a.is_app(r)) {
-    std::vector<Ref> cs;
+    std::vector<Term> cs;
     bool changed = false;
     // `make` can reallocate the arena: the children are read by index, not through a span.
     for(size_t i = 0; i < a.arity(r); ++i) {
       cs.push_back(rename(a, a.child(r, i), names));
       changed |= cs.back() != a.child(r, i);
     }
-    return changed ? a.make(a.op(r), battery::span<const Ref>(cs.data(), cs.size()), false) : r;
+    return changed ? a.make(a.op(r), battery::span<const Term>(cs.data(), cs.size()), false) : r;
   }
   return r;
 }
@@ -50,7 +50,7 @@ Ref rename(Arena& a, Ref r, const std::unordered_map<SymID, SymID>& names) {
 void name_temporaries(Arena& a) {
   std::unordered_map<SymID, SymID> names;
   int z = 0, b = 0;
-  for(Ref r : a.roots()) {
+  for(Term r : a.roots()) {
     if(a.is_exists(r)) {
       SymID x = a.exists_var(r);
       if(!x.is_named()) {
@@ -58,23 +58,23 @@ void name_temporaries(Arena& a) {
       }
     }
   }
-  std::vector<Ref> roots(a.roots().begin(), a.roots().end());
-  for(Ref& r : roots) {
+  std::vector<Term> roots(a.roots().begin(), a.roots().end());
+  for(Term& r : roots) {
     r = rename(a, r, names);
   }
-  a.set_roots(battery::span<const Ref>(roots.data(), roots.size()));
+  a.set_roots(battery::span<const Term>(roots.data(), roots.size()));
 }
 
 /** Some root of `expected` is `r` (an equality can be reversed). */
-bool contains(const Arena& expected, Arena& a, Ref r)
+bool contains(const Arena& expected, Arena& a, Term r)
 {
-  Ref reversed = r;
+  Term reversed = r;
   if(a.is_app_of(r, sig::ZEQ) && a.arity(r) == 2) {
-    Ref l = a.child(r, 0);
-    Ref rhs = a.child(r, 1);
+    Term l = a.child(r, 0);
+    Term rhs = a.child(r, 1);
     reversed = a.make(sig::ZEQ, {rhs, l});
   }
-  for(Ref e : expected.roots()) {
+  for(Term e : expected.roots()) {
     if(expected.equal(e, a, r) || expected.equal(e, a, reversed)) {
       return true;
     }
@@ -127,7 +127,7 @@ void test_ternarize(
     EXPECT_EQ(a.roots().size(), expected.roots().size());
     for (size_t i = 0; i < a.roots().size(); ++i)
     {
-      Ref r = a.roots()[i];
+      Term r = a.roots()[i];
       bool found = contains(expected, a, r);
       if(!found) {
         a.print(r); printf(" not found\n");
@@ -140,7 +140,7 @@ void test_ternarize(
   }
 
   for (size_t i = 0; i < a.roots().size(); ++i) {
-    Ref f = a.roots()[i];
+    Term f = a.roots()[i];
     // test the form of the formula
     if (!::lala::is_extended_ternary_form(a, f)) {
       bool allowed = (a.is_app(f) && !a.is_builtin(f))

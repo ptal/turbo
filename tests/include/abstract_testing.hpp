@@ -29,7 +29,7 @@ static SymID var_x = "x";
 static SymID var_y = "y";
 
 /** The abstract type given to the declaration `f` (a term of `arena`) by an annotation `abstract(n)`, or `UNTYPED`. */
-inline AType abstract_type_of(const Arena& arena, Ref f, const AbstractTypes& types) {
+inline AType abstract_type_of(const Arena& arena, Term f, const AbstractTypes& types) {
   if(arena.is_exists(f)) {
     auto it = types.find(arena.exists_var(f));
     if(it != types.end()) {
@@ -40,19 +40,19 @@ inline AType abstract_type_of(const Arena& arena, Ref f, const AbstractTypes& ty
 }
 
 /** The conjunction of the roots of `arena`, as one term: the interpretation functions take a single formula. */
-inline Ref conjunction_of_roots(Arena& arena) {
+inline Term conjunction_of_roots(Arena& arena) {
   return arena.make(sig::AND, arena.roots());
 }
 
 /** Parse `fzn` into `arena`, ternarize it (if `ternarize_formula`) and normalize it, as the solver does before interpreting.
  * \return The conjunction of the roots. */
-inline Ref parse_and_normalize(const char* fzn, Arena& arena, const VarEnv<standard_allocator>& env, bool ternarize_formula) {
+inline Term parse_and_normalize(const char* fzn, Arena& arena, const VarEnv<standard_allocator>& env, bool ternarize_formula) {
   EXPECT_TRUE(parse_flatzinc_str<standard_allocator>(fzn, arena)) << fzn;
   if(ternarize_formula) {
     ternarize(arena, env);
     arena.print(); printf("\n");
   }
-  battery::vector<Ref, standard_allocator> extra;
+  battery::vector<Term, standard_allocator> extra;
   normalize(arena, extra);
   return conjunction_of_roots(arena);
 }
@@ -64,7 +64,7 @@ inline VarEnv<standard_allocator> env_with(const char* fzn) {
   Arena arena;
   EXPECT_TRUE(parse_flatzinc_str<standard_allocator>(fzn, arena, types)) << fzn;
   IDiagnostics diagnostics;
-  for(Ref r : arena.roots()) {
+  for(Term r : arena.roots()) {
     AVar avar;
     EXPECT_TRUE(interpret_in(arena, r, env, abstract_type_of(arena, r, types), avar, diagnostics));
   }
@@ -91,8 +91,8 @@ void interpret_must_error(const char* fzn, VarEnv<standard_allocator> env = VarE
   static_assert(kind == IKind::TELL || lattice_properties<L>::is_abstract_universe);
   Arena arena;
   EXPECT_TRUE(parse_flatzinc_str<standard_allocator>(fzn, arena)) << fzn;
-  Ref r = conjunction_of_roots(arena);
-  Ref f = r;
+  Term r = conjunction_of_roots(arena);
+  Term f = r;
   IDiagnostics diagnostics;
   lala::atypes<L> types;
   L value = make_top<L>(env, types);
@@ -127,8 +127,8 @@ template <IKind kind, bool ternarize_formula = false, class L>
 void interpret_must_succeed(const char* fzn, L& value, VarEnv<standard_allocator>& env, bool has_warning = false) {
   static_assert(kind == IKind::TELL || lattice_properties<L>::is_abstract_universe);
   Arena arena;
-  Ref r = parse_and_normalize(fzn, arena, env, ternarize_formula);
-  Ref f = r;
+  Term r = parse_and_normalize(fzn, arena, env, ternarize_formula);
+  Term f = r;
   IDiagnostics diagnostics;
   bool res;
   if constexpr(lattice_properties<L>::is_abstract_universe) {
@@ -158,7 +158,7 @@ void interpret_must_succeed(const char* fzn, L& value, VarEnv<standard_allocator
 template <class L, bool ternarize_formula = false>
 L create_and_interpret_and_tell(const char* fzn, VarEnv<standard_allocator>& env, lala::atypes<L>& types, bool has_warning = false) {
   Arena arena;
-  Ref r = parse_and_normalize(fzn, arena, env, ternarize_formula);
+  Term r = parse_and_normalize(fzn, arena, env, ternarize_formula);
   printf("normalized:\n"); arena.print(r, true); printf("\n");
   IDiagnostics diagnostics;
   auto value = create_and_interpret_and_tell<L, true>(arena, r, env, types, diagnostics);
@@ -200,7 +200,7 @@ void expect_both_interpret_equal_to(const char* fzn, const L& expect, const VarE
 template <class L, bool ternarize_formula = false>
 bool interpret_and_ask(const char* fzn, L& value, VarEnv<standard_allocator>& env, bool has_warning = false) {
   Arena arena;
-  Ref r = parse_and_normalize(fzn, arena, env, ternarize_formula);
+  Term r = parse_and_normalize(fzn, arena, env, ternarize_formula);
   printf("normalized:\n"); arena.print(r, true); printf("\n");
   IDiagnostics diagnostics;
   typename L::template ask_type<standard_allocator> ask;
@@ -243,7 +243,7 @@ void check_interpret_idempotence(const char* fzn) {
   lala::atypes<L> types1, types2;
   L value1 = create_and_interpret_and_tell<L, ternarize_formula>(fzn, env1, types1);
   Arena a1;
-  Ref f1 = deinterpret_in(typed(value1, types1), env1, a1);
+  Term f1 = deinterpret_in(typed(value1, types1), env1, a1);
   a1.print(f1, true);
   printf("\n");
   L value2 = make_top<L>(env2, types2);
@@ -251,7 +251,7 @@ void check_interpret_idempotence(const char* fzn) {
   EXPECT_TRUE(interpret_and_tell(a1, f1, env2, value2, types2, diagnostics));
   EXPECT_EQ(value1, value2);
   Arena a2;
-  Ref f2 = deinterpret_in(typed(value2, types2), env2, a2);
+  Term f2 = deinterpret_in(typed(value2, types2), env2, a2);
   a2.print(f2, true);
   printf("\n");
   EXPECT_TRUE(a1.equal(f1, a2, f2));

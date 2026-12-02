@@ -89,7 +89,7 @@ public:
     battery::string<allocator_type> ad_name,
     battery::string<allocator_type> description,
     const FormulaArena<FAlloc>& arena,
-    Ref uninterpretable_formula,
+    Term uninterpretable_formula,
     AType aty = UNTYPED)
    : fatal(fatal),
      ad_name(std::move(ad_name)),
@@ -232,7 +232,7 @@ template <class FAlloc> using fstring = battery::string<FAlloc>;
  * Variable redeclaration does not lead to an error, instead the abstract type of the variable is
  * added to the abstract variables list (`avars`) of the variable. */
 template <bool diagnose = false, class FAlloc, class Alloc>
-CUDA NI bool interpret_existential_in(const FormulaArena<FAlloc>& arena, Ref f, VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_existential_in(const FormulaArena<FAlloc>& arena, Term f, VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
   const char* name = "VarEnv";
   const auto vname = battery::get<0>(arena.exists(f));
   if(aty == UNTYPED) {
@@ -251,7 +251,7 @@ CUDA NI bool interpret_existential_in(const FormulaArena<FAlloc>& arena, Ref f, 
 /** Interpret an occurrence of a logical variable in `env` as its abstract variable in the abstract element typed `aty`.
  * If `aty` is `UNTYPED`, the first abstract variable declared is taken as a representative. */
 template <bool diagnose = false, class FAlloc, class Alloc>
-CUDA NI bool interpret_lv_in(const FormulaArena<FAlloc>& arena, Ref f, const VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_lv_in(const FormulaArena<FAlloc>& arena, Term f, const VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
   const char* name = "VarEnv";
   const auto& vname = f.var();
   auto var = env.variable_of(vname);
@@ -283,7 +283,7 @@ CUDA NI bool interpret_lv_in(const FormulaArena<FAlloc>& arena, Ref f, const Var
  * It returns an abstract variable (`AVar`) corresponding to the variable created (existential) or
  * already present (occurrence). */
 template <bool diagnose = false, class FAlloc, class Alloc>
-CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Ref f, VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Term f, VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
   const char* name = "VarEnv";
   if(arena.is_exists(f)) {
     return interpret_existential_in<diagnose>(arena, f, env, aty, avar, diagnostics);
@@ -298,7 +298,7 @@ CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Ref f, VarEnv<Alloc
 
 /** Interpret an occurrence of a variable as an abstract variable of the abstract element typed `aty`. */
 template <bool diagnose = false, class FAlloc, class Alloc>
-CUDA NI bool interpret_var_in(const FormulaArena<FAlloc>& arena, Ref f, const VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_var_in(const FormulaArena<FAlloc>& arena, Term f, const VarEnv<Alloc>& env, AType aty, AVar& avar, IDiagnostics& diagnostics) {
   const char* name = "VarEnv";
   if(f.is_var()) {
     return interpret_lv_in<diagnose>(arena, f, env, aty, avar, diagnostics);
@@ -470,7 +470,7 @@ namespace impl {
    * A real constant is rounded towards the bound so that the interpretation is an
    * over-approximation when telling, and an under-approximation when asking. */
   template<bool diagnose, bool is_tell, class B, class FAlloc>
-  CUDA NI bool interpret_bound_constant(const FormulaArena<FAlloc>& arena, Ref f, typename B::value_type& k, IDiagnostics& diagnostics) {
+  CUDA NI bool interpret_bound_constant(const FormulaArena<FAlloc>& arena, Term f, typename B::value_type& k, IDiagnostics& diagnostics) {
     using VT = typename B::value_type;
     constexpr bool is_lb = bound_logic<B>::is_lower_bound;
     const char* name = B::name;
@@ -499,7 +499,7 @@ namespace impl {
 
   /** Interpret a formula of the form `x <sig> k` in a bound. */
   template<bool diagnose, bool is_tell, class B, class FAlloc>
-  CUDA NI bool interpret_bound_x_op_k(const FormulaArena<FAlloc>& arena, Ref f, B& bound, IDiagnostics& diagnostics) {
+  CUDA NI bool interpret_bound_x_op_k(const FormulaArena<FAlloc>& arena, Term f, B& bound, IDiagnostics& diagnostics) {
     using VT = typename B::value_type;
     using logic = bound_logic<typename B::basic_type>;
     const char* name = B::name;
@@ -534,7 +534,7 @@ namespace impl {
 
   /** Interpret `x in S` in a bound: the bound of the union of the elements of `S`. */
   template<bool diagnose, class B, class FAlloc>
-  CUDA NI bool interpret_bound_set(const FormulaArena<FAlloc>& arena, Ref f, B& tell, IDiagnostics& diagnostics) {
+  CUDA NI bool interpret_bound_set(const FormulaArena<FAlloc>& arena, Term f, B& tell, IDiagnostics& diagnostics) {
     using VT = typename B::value_type;
     using basic_type = typename B::basic_type;
     const char* name = B::name;
@@ -562,7 +562,7 @@ namespace impl {
   /** A bound interprets `var int: x` as its top element. A Boolean variable is only
    * interpretable by an interval, which can represent the domain `[0..1]`. */
   template<bool diagnose, class B, class FAlloc>
-  CUDA NI bool interpret_bound_type(const FormulaArena<FAlloc>& arena, Ref f, B& tell, IDiagnostics& diagnostics) {
+  CUDA NI bool interpret_bound_type(const FormulaArena<FAlloc>& arena, Term f, B& tell, IDiagnostics& diagnostics) {
     const char* name = B::name;
     assert(arena.is_exists(f));
     const auto sort = battery::get<1>(arena.exists(f));
@@ -585,7 +585,7 @@ namespace impl {
  * An existential quantifier is interpreted as the top element. */
 template<bool diagnose = false, class FAlloc, class Env, class B>
   requires impl::is_bound<typename B::basic_type>::value
-CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Ref f, const Env&, B& tell, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Term f, const Env&, B& tell, IDiagnostics& diagnostics) {
   const char* name = B::name;
   if(arena.is_exists(f)) {
     return impl::interpret_bound_type<diagnose>(arena, f, tell, diagnostics);
@@ -605,7 +605,7 @@ CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Ref f, const E
 
 template<bool diagnose = false, class FAlloc, class Env, class B>
   requires impl::is_bound<typename B::basic_type>::value
-CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Ref f, const Env&, B& ask, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Term f, const Env&, B& ask, IDiagnostics& diagnostics) {
   const char* name = B::name;
   if(arena.is_binary(f) && arena.child(f, 0).is_var() && arena.is_constant(arena.child(f, 1))) {
     return impl::interpret_bound_x_op_k<diagnose, false>(arena, f, ask, diagnostics);
@@ -617,7 +617,7 @@ CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Ref f, const En
 
 template<IKind kind, bool diagnose = false, class FAlloc, class Env, class B>
   requires impl::is_bound<typename B::basic_type>::value
-CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, B& value, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Term f, const Env& env, B& value, IDiagnostics& diagnostics) {
   if constexpr(kind == IKind::TELL) {
     return interpret_tell_in<diagnose>(arena, f, env, value, diagnostics);
   }
@@ -626,16 +626,16 @@ CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& e
   }
 }
 
-/* The deinterpretation functions build their formula in a `FormulaArena`, and return its reference. */
+/* The deinterpretation functions build their formula in a `FormulaArena`, and return it (a `Term` of this arena). */
 
 /** Deinterpret a bound to the logical constant it holds. */
 template<class FAlloc, class VT, class Mem>
-NI Ref deinterpret_constant(const LB<VT, Mem>& a, FormulaArena<FAlloc>& arena) {
+NI Term deinterpret_constant(const LB<VT, Mem>& a, FormulaArena<FAlloc>& arena) {
   return arena.make_int(a.load());
 }
 
 template<class FAlloc, class VT, class Mem>
-NI Ref deinterpret_constant(const UB<VT, Mem>& a, FormulaArena<FAlloc>& arena) {
+NI Term deinterpret_constant(const UB<VT, Mem>& a, FormulaArena<FAlloc>& arena) {
   return arena.make_int(a.load());
 }
 
@@ -643,22 +643,22 @@ NI Ref deinterpret_constant(const UB<VT, Mem>& a, FormulaArena<FAlloc>& arena) {
  * bound is top, and `false` when it is bot: both are preserved exactly. */
 template<class Env, class B, class FAlloc>
   requires impl::is_bound<typename B::basic_type>::value
-NI Ref deinterpret_in(const B& a, AVar avar, const Env& env, FormulaArena<FAlloc>& arena) {
+NI Term deinterpret_in(const B& a, AVar avar, const Env& env, FormulaArena<FAlloc>& arena) {
   if(a.is_top()) {
-    return Ref::boolean(true);
+    return Term::boolean(true);
   }
   else if(a.is_bot()) {
-    return Ref::boolean(false);
+    return Term::boolean(false);
   }
-  Ref k = deinterpret_constant(a, arena);
-  return arena.make(bound_logic<typename B::basic_type>::sig_order(), {Ref::var(env.name_of(avar)), k});
+  Term k = deinterpret_constant(a, arena);
+  return arena.make(bound_logic<typename B::basic_type>::sig_order(), {Term::var(env.name_of(avar)), k});
 }
 
 /* --- NBitset --- */
 
 namespace impl {
   template<bool diagnose, class FAlloc, size_t N, class Mem, class T>
-  CUDA NI bool interpret_existential_bitset(const FormulaArena<FAlloc>& arena, Ref f, NBitset<N, Mem, T>& k, IDiagnostics& diagnostics) {
+  CUDA NI bool interpret_existential_bitset(const FormulaArena<FAlloc>& arena, Term f, NBitset<N, Mem, T>& k, IDiagnostics& diagnostics) {
     using basic_type = typename NBitset<N, Mem, T>::basic_type;
     const char* name = NBitset<N, Mem, T>::name;
     const auto sort = battery::get<1>(arena.exists(f));
@@ -676,7 +676,7 @@ namespace impl {
   }
 
   template<bool diagnose, bool negated, class FAlloc, size_t N, class Mem, class T>
-  CUDA NI bool interpret_tell_set_bitset(const FormulaArena<FAlloc>& arena, Ref f, Ref k, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
+  CUDA NI bool interpret_tell_set_bitset(const FormulaArena<FAlloc>& arena, Term f, Term k, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
     using A = NBitset<N, Mem, T>;
     using basic_type = typename A::basic_type;
     const char* name = A::name;
@@ -715,7 +715,7 @@ namespace impl {
   }
 
   template<bool diagnose, class FAlloc, size_t N, class Mem, class T>
-  CUDA NI bool interpret_tell_x_op_k_bitset(const FormulaArena<FAlloc>& arena, Ref f, logic_int k, SymID sig, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
+  CUDA NI bool interpret_tell_x_op_k_bitset(const FormulaArena<FAlloc>& arena, Term f, logic_int k, SymID sig, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
     using A = NBitset<N, Mem, T>;
     using basic_type = typename A::basic_type;
     const char* name = A::name;
@@ -748,7 +748,7 @@ namespace impl {
   }
 
   template<bool diagnose, bool negated, class FAlloc, size_t N, class Mem, class T>
-  CUDA NI bool interpret_binary_bitset(const FormulaArena<FAlloc>& arena, Ref f, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
+  CUDA NI bool interpret_binary_bitset(const FormulaArena<FAlloc>& arena, Term f, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
     const char* name = NBitset<N, Mem, T>::name;
     if(arena.op(f) == sig::IN) {
       return interpret_tell_set_bitset<diagnose, negated>(arena, f, arena.child(f, 1), tell, diagnostics);
@@ -769,7 +769,7 @@ namespace impl {
  *   * `x in S` where `S` is a set of integers.
  * It can be over-approximated if the element `k` falls out of the bitset. */
 template<bool diagnose = false, class FAlloc, class Env, size_t N, class Mem, class T>
-CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Term f, const Env& env, NBitset<N, Mem, T>& tell, IDiagnostics& diagnostics) {
   const char* name = NBitset<N, Mem, T>::name;
   if(arena.is_exists(f)) {
     return impl::interpret_existential_bitset<diagnose>(arena, f, tell, diagnostics);
@@ -787,7 +787,7 @@ CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Ref f, const E
 
 /** Support the same language than the "tell language" without existential. */
 template<bool diagnose = false, class FAlloc, class Env, size_t N, class Mem, class T>
-CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, NBitset<N, Mem, T>& k, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Term f, const Env& env, NBitset<N, Mem, T>& k, IDiagnostics& diagnostics) {
   using basic_type = typename NBitset<N, Mem, T>::basic_type;
   const char* name = NBitset<N, Mem, T>::name;
   basic_type b = basic_type::top();
@@ -809,7 +809,7 @@ CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Ref f, const En
 }
 
 template<IKind kind, bool diagnose = false, class FAlloc, class Env, size_t N, class Mem, class T>
-CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, NBitset<N, Mem, T>& k, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Term f, const Env& env, NBitset<N, Mem, T>& k, IDiagnostics& diagnostics) {
   if constexpr(kind == IKind::ASK) {
     return interpret_ask_in<diagnose>(arena, f, env, k, diagnostics);
   }
@@ -823,7 +823,7 @@ CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& e
 /** Support the same language as the two bounds, and more:
  *    * `var x:B` is interpreted as the interval `[0..1]`. */
 template<bool diagnose = false, class FAlloc, class Env, class VT, class Mem>
-CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Term f, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
   using A = ZInterval<VT, Mem>;
   using basic_type = typename A::basic_type;
   const char* name = A::name;
@@ -847,7 +847,7 @@ CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Ref f, const E
  *    * `x == k` is interpreted by over-approximating `x == k` in both bounds and then verifying both bounds are the same.
  *    * `x in {[l..u]}` is interpreted by under-approximating `x >= l` and `x <= u`. */
 template<bool diagnose = false, class FAlloc, class Env, class VT, class Mem>
-CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Term f, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
   using A = ZInterval<VT, Mem>;
   using basic_type = typename A::basic_type;
   const char* name = A::name;
@@ -894,7 +894,7 @@ CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Ref f, const En
 }
 
 template<IKind kind, bool diagnose = false, class FAlloc, class Env, class VT, class Mem>
-CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Term f, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
   if constexpr(kind == IKind::ASK) {
     return interpret_ask_in<diagnose>(arena, f, env, k, diagnostics);
   }
@@ -904,12 +904,12 @@ CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& e
 }
 
 template<class Env, class VT, class Mem, class FAlloc>
-NI Ref deinterpret_in(const ZInterval<VT, Mem>& a, AVar x, const Env& env, FormulaArena<FAlloc>& arena) {
+NI Term deinterpret_in(const ZInterval<VT, Mem>& a, AVar x, const Env& env, FormulaArena<FAlloc>& arena) {
   if(a.is_bot()) {
-    return Ref::boolean(false);
+    return Term::boolean(false);
   }
   if(a.is_top()) {
-    return Ref::boolean(true);
+    return Term::boolean(true);
   }
   if(a.lb().is_top()) {
     return deinterpret_in(a.ub(), x, env, arena);
@@ -917,14 +917,14 @@ NI Ref deinterpret_in(const ZInterval<VT, Mem>& a, AVar x, const Env& env, Formu
   else if(a.ub().is_top()) {
     return deinterpret_in(a.lb(), x, env, arena);
   }
-  Ref set = arena.make_set({deinterpret_constant(a.lb(), arena), deinterpret_constant(a.ub(), arena)});
-  return arena.make(sig::IN, {Ref::var(env.name_of(x)), set});
+  Term set = arena.make_set({deinterpret_constant(a.lb(), arena), deinterpret_constant(a.ub(), arena)});
+  return arena.make(sig::IN, {Term::var(env.name_of(x)), set});
 }
 
 /** Deinterpret the interval to a logical constant, taken from the lower bound.
  * It is up to the caller to check that the interval is a singleton. */
 template<class FAlloc, class VT, class Mem>
-NI Ref deinterpret_constant(const ZInterval<VT, Mem>& a, FormulaArena<FAlloc>& arena) {
+NI Term deinterpret_constant(const ZInterval<VT, Mem>& a, FormulaArena<FAlloc>& arena) {
   return deinterpret_constant(a.lb(), arena);
 }
 
@@ -936,7 +936,7 @@ NI Ref deinterpret_constant(const ZInterval<VT, Mem>& a, FormulaArena<FAlloc>& a
  * \return `true` if `L` preserves the top element w.r.t. the concrete domain or if `true` is
  * interpreted by under-approximation (kind == ASK). */
 template <class L, IKind kind, bool diagnose = false, class FAlloc>
-CUDA bool ginterpret_true(const FormulaArena<FAlloc>& arena, Ref f, IDiagnostics& diagnostics) {
+CUDA bool ginterpret_true(const FormulaArena<FAlloc>& arena, Term f, IDiagnostics& diagnostics) {
   assert(arena.is_true(f));
   if constexpr(kind == IKind::ASK || lattice_properties<L>::preserve_top) {
     return true;
@@ -951,7 +951,7 @@ CUDA bool ginterpret_true(const FormulaArena<FAlloc>& arena, Ref f, IDiagnostics
  * domain. It provides a default interpretation for common formulas such as `true`, `false` and
  * conjunction whenever `A` satisfies some lattice-theoretic conditions. */
 template <IKind kind, bool diagnose = false, class A, class FAlloc, class Env, class I>
-CUDA bool ginterpret_in(const A& a, const FormulaArena<FAlloc>& arena, Ref f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
+CUDA bool ginterpret_in(const A& a, const FormulaArena<FAlloc>& arena, Term f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
   const char* name = A::name;
   if(arena.is_true(f)) {
     return ginterpret_true<A, kind, diagnose>(arena, f, diagnostics);
@@ -986,7 +986,7 @@ CUDA bool ginterpret_in(const A& a, const FormulaArena<FAlloc>& arena, Ref f, En
  * universe. It provides a default interpretation for common formulas such as `true`, `false`,
  * conjunction and disjunction whenever `U` satisfies some lattice-theoretic conditions. */
 template <IKind kind, bool diagnose = false, class FAlloc, class Env, class U>
-CUDA bool ginterpret_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env, U& value, IDiagnostics& diagnostics) {
+CUDA bool ginterpret_in(const FormulaArena<FAlloc>& arena, Term f, const Env& env, U& value, IDiagnostics& diagnostics) {
   const char* name = U::name;
   if(arena.is_true(f)) {
     return ginterpret_true<U, kind, diagnose>(arena, f, diagnostics);
@@ -1039,7 +1039,7 @@ CUDA bool ginterpret_in(const FormulaArena<FAlloc>& arena, Ref f, const Env& env
 
 /** Top-level version of `ginterpret_in`, we restore `env` and `intermediate` in case of failure. */
 template <IKind kind, bool diagnose = false, class A, class FAlloc, class Env, class I>
-CUDA bool top_level_ginterpret_in(const A& a, const FormulaArena<FAlloc>& arena, Ref f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
+CUDA bool top_level_ginterpret_in(const A& a, const FormulaArena<FAlloc>& arena, Term f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
   auto snap = env.snapshot();
   I copy = intermediate;
   if(ginterpret_in<kind, diagnose>(a, arena, f, env, intermediate, diagnostics)) {
@@ -1083,7 +1083,7 @@ CUDA A make_top(Env& env, atypes<A>& types, Alloc alloc = Alloc{}) {
 }
 
 template <bool diagnose = false, class TellAlloc = battery::standard_allocator, class FAlloc, class Env, class L>
-CUDA bool interpret_and_tell(const FormulaArena<FAlloc>& arena, Ref f, Env& env, L& value, const atypes<L>& types, IDiagnostics& diagnostics, TellAlloc tell_alloc = TellAlloc{}) {
+CUDA bool interpret_and_tell(const FormulaArena<FAlloc>& arena, Term f, Env& env, L& value, const atypes<L>& types, IDiagnostics& diagnostics, TellAlloc tell_alloc = TellAlloc{}) {
   if constexpr(lattice_properties<L>::is_abstract_universe) {
     return ginterpret_in<IKind::TELL, diagnose>(arena, f, env, value, diagnostics);
   }
@@ -1100,7 +1100,7 @@ CUDA bool interpret_and_tell(const FormulaArena<FAlloc>& arena, Ref f, Env& env,
 }
 
 template <class A, bool diagnose = false, class FAlloc, class Env, class TellAlloc = typename A::allocator_type>
-CUDA std::optional<A> create_and_interpret_and_tell(const FormulaArena<FAlloc>& arena, Ref f,
+CUDA std::optional<A> create_and_interpret_and_tell(const FormulaArena<FAlloc>& arena, Term f,
  Env& env, atypes<A>& types, IDiagnostics& diagnostics,
  typename A::allocator_type alloc = typename A::allocator_type{},
  TellAlloc tell_alloc = TellAlloc{})
@@ -1124,7 +1124,7 @@ CUDA std::optional<A> create_and_interpret_and_tell(const FormulaArena<FAlloc>& 
 
 namespace impl {
   template <bool diagnose, class FAlloc, class Env, class I, class U, class Alloc>
-  CUDA NI bool interpret_existential_store(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Ref f, Env& env,
+  CUDA NI bool interpret_existential_store(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Term f, Env& env,
     I& tell, IDiagnostics& diagnostics)
   {
     using Alloc2 = typename I::allocator_type;
@@ -1146,7 +1146,7 @@ namespace impl {
 
   /** Interpret a predicate without variables. */
   template <bool diagnose, class FAlloc, class Env, class I, class U, class Alloc>
-  CUDA NI bool interpret_zero_predicate_store(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Ref f, const Env& env,
+  CUDA NI bool interpret_zero_predicate_store(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Term f, const Env& env,
     I& tell, IDiagnostics& diagnostics)
   {
     using Alloc2 = typename I::allocator_type;
@@ -1166,7 +1166,7 @@ namespace impl {
 
   /** Interpret a predicate with a single variable occurrence. */
   template <IKind kind, bool diagnose, class FAlloc, class Env, class I, class U, class Alloc>
-  CUDA NI bool interpret_unary_predicate_store(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Ref f, const Env& env,
+  CUDA NI bool interpret_unary_predicate_store(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Term f, const Env& env,
     I& tell, IDiagnostics& diagnostics)
   {
     using Alloc2 = typename I::allocator_type;
@@ -1194,7 +1194,7 @@ namespace impl {
   }
 
   template <IKind kind, bool diagnose, class FAlloc, class Env, class I, class U, class Alloc>
-  CUDA NI bool interpret_predicate_store(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Ref f, Env& env,
+  CUDA NI bool interpret_predicate_store(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Term f, Env& env,
     I& tell, IDiagnostics& diagnostics)
   {
     const char* name = VStore<U, Alloc>::name;
@@ -1224,25 +1224,25 @@ namespace impl {
  * same order, because we attribute the first available index to variables when interpreting the
  * quantifier. In that case, the store will only be equivalent modulo the `env` structure. */
 template <IKind kind, bool diagnose = false, class FAlloc, class Env, class I, class U, class Alloc>
-CUDA NI bool interpret_in(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Ref f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_in(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Term f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
   return impl::interpret_predicate_store<kind, diagnose>(store, arena, f, env, intermediate, diagnostics);
 }
 
 template <bool diagnose = false, class FAlloc, class Env, class I, class U, class Alloc>
-CUDA NI bool interpret_tell_in(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Ref f, Env& env, I& tell, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_tell_in(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Term f, Env& env, I& tell, IDiagnostics& diagnostics) {
   return interpret_in<IKind::TELL, diagnose>(store, arena, f, env, tell, diagnostics);
 }
 
 /** Similar to `interpret_tell_in` but does not support existential quantifiers and therefore
  * leaves `env` unchanged. */
 template <bool diagnose = false, class FAlloc, class Env, class I, class U, class Alloc>
-CUDA NI bool interpret_ask_in(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Ref f, const Env& env, I& ask, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_ask_in(const Typed<VStore<U, Alloc>>& store, const FormulaArena<FAlloc>& arena, Term f, const Env& env, I& ask, IDiagnostics& diagnostics) {
   return interpret_in<IKind::ASK, diagnose>(store, arena, f, const_cast<Env&>(env), ask, diagnostics);
 }
 
 namespace impl {
   template<class U2, class Env, class FAlloc, class U, class Alloc>
-  NI Ref deinterpret_var_store(const Typed<VStore<U, Alloc>>& store,
+  NI Term deinterpret_var_store(const Typed<VStore<U, Alloc>>& store,
     AVar avar, const U2& dom, const Env& env, FormulaArena<FAlloc>& arena)
   {
     return deinterpret_in(dom, avar, env, arena);
@@ -1250,44 +1250,44 @@ namespace impl {
 
   /** Deinterpret an element `vd` of the intermediate representation of a store (the index `-1` represents `false`). */
   template<class VarDom, class Env, class FAlloc, class U, class Alloc>
-  NI Ref deinterpret_var_dom_store(const Typed<VStore<U, Alloc>>& store,
+  NI Term deinterpret_var_dom_store(const Typed<VStore<U, Alloc>>& store,
     const VarDom& vd, const Env& env, FormulaArena<FAlloc>& arena)
   {
     if(vd.idx == -1) {
-      return Ref::boolean(false);
+      return Term::boolean(false);
     }
     return deinterpret_var_store(store, AVar(store.aty(), vd.idx), vd.dom, env, arena);
   }
 }
 
 template<class Env, class U, class Alloc, class FAlloc>
-NI Ref deinterpret_in(const Typed<VStore<U, Alloc>>& store, const Env& env, FormulaArena<FAlloc>& arena) {
+NI Term deinterpret_in(const Typed<VStore<U, Alloc>>& store, const Env& env, FormulaArena<FAlloc>& arena) {
   if(store->vars() == 0) {
-    return Ref::boolean(!store->is_bot());
+    return Term::boolean(!store->is_bot());
   }
-  battery::vector<Ref, FAlloc> seq(arena.get_allocator());
+  battery::vector<Term, FAlloc> children(arena.get_allocator());
   for(int i = 0; i < store->vars(); ++i) {
     AVar v(store.aty(), i);
-    seq.push_back(arena.make_exists(env.name_of(v), env.sort_of(v)));
-    seq.push_back(impl::deinterpret_var_store(store, v, (*store)[i], env, arena));
+    children.push_back(arena.make_exists(env.name_of(v), env.sort_of(v)));
+    children.push_back(impl::deinterpret_var_store(store, v, (*store)[i], env, arena));
   }
-  return arena.make(sig::AND, battery::span<const Ref>(seq.data(), seq.size()));
+  return arena.make(sig::AND, battery::span<const Term>(children.data(), children.size()));
 }
 
 template<class I, class Env, class U, class Alloc, class FAlloc>
-NI Ref deinterpret_in(const Typed<VStore<U, Alloc>>& store, const I& intermediate, const Env& env, FormulaArena<FAlloc>& arena) {
+NI Term deinterpret_in(const Typed<VStore<U, Alloc>>& store, const I& intermediate, const Env& env, FormulaArena<FAlloc>& arena) {
   if(intermediate.size() == 0) {
-    return Ref::boolean(true);
+    return Term::boolean(true);
   }
   else if(intermediate.size() == 1) {
     return impl::deinterpret_var_dom_store(store, intermediate[0], env, arena);
   }
   else {
-    battery::vector<Ref, FAlloc> seq(arena.get_allocator());
+    battery::vector<Term, FAlloc> children(arena.get_allocator());
     for(int i = 0; i < intermediate.size(); ++i) {
-      seq.push_back(impl::deinterpret_var_dom_store(store, intermediate[i], env, arena));
+      children.push_back(impl::deinterpret_var_dom_store(store, intermediate[i], env, arena));
     }
-    return arena.make(sig::AND, battery::span<const Ref>(seq.data(), seq.size()));
+    return arena.make(sig::AND, battery::span<const Term>(children.data(), children.size()));
   }
 }
 
@@ -1297,7 +1297,7 @@ namespace impl {
   /** We interpret the formula `f` in `intermediate`; only one constraint is added to
    * `intermediate` if the interpretation succeeds. */
   template <IKind kind, bool diagnose, class FAlloc, class Env, class Intermediate, class A, class Alloc>
-  CUDA bool interpret_formula_pir(const Typed<PIR<A, Alloc>>& pir, const FormulaArena<FAlloc>& arena, Ref f, Env& env, Intermediate& intermediate, IDiagnostics& diagnostics) {
+  CUDA bool interpret_formula_pir(const Typed<PIR<A, Alloc>>& pir, const FormulaArena<FAlloc>& arena, Term f, Env& env, Intermediate& intermediate, IDiagnostics& diagnostics) {
     const char* name = PIR<A, Alloc>::name;
     if(arena.is_binary(f)) {
       SymID sig = arena.op(f);
@@ -1336,7 +1336,7 @@ namespace impl {
 /** PIR expects a non-conjunctive formula \f$ c \f$ which can either be interpreted in the
  * sub-domain `A` or in the current domain. */
 template <IKind kind, bool diagnose = false, class FAlloc, class Env, class I, class A, class Alloc>
-CUDA NI bool interpret_in(const Typed<PIR<A, Alloc>>& pir, const FormulaArena<FAlloc>& arena, Ref f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_in(const Typed<PIR<A, Alloc>>& pir, const FormulaArena<FAlloc>& arena, Term f, Env& env, I& intermediate, IDiagnostics& diagnostics) {
   const char* name = PIR<A, Alloc>::name;
   size_t error_context = 0;
   if constexpr(diagnose) {
@@ -1357,55 +1357,55 @@ CUDA NI bool interpret_in(const Typed<PIR<A, Alloc>>& pir, const FormulaArena<FA
 }
 
 template <bool diagnose = false, class FAlloc, class Env, class I, class A, class Alloc>
-CUDA NI bool interpret_tell_in(const Typed<PIR<A, Alloc>>& pir, const FormulaArena<FAlloc>& arena, Ref f, Env& env, I& tell, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_tell_in(const Typed<PIR<A, Alloc>>& pir, const FormulaArena<FAlloc>& arena, Term f, Env& env, I& tell, IDiagnostics& diagnostics) {
   return interpret_in<IKind::TELL, diagnose>(pir, arena, f, env, tell, diagnostics);
 }
 
 template <bool diagnose = false, class FAlloc, class Env, class I, class A, class Alloc>
-CUDA NI bool interpret_ask_in(const Typed<PIR<A, Alloc>>& pir, const FormulaArena<FAlloc>& arena, Ref f, const Env& env, I& ask, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_ask_in(const Typed<PIR<A, Alloc>>& pir, const FormulaArena<FAlloc>& arena, Term f, const Env& env, I& ask, IDiagnostics& diagnostics) {
   return interpret_in<IKind::ASK, diagnose>(pir, arena, f, const_cast<Env&>(env), ask, diagnostics);
 }
 
 namespace impl {
   template<class Env, class FAlloc, class A, class Alloc>
-  NI Ref deinterpret_bytecode(const Typed<PIR<A, Alloc>>& pir, bytecode_type bytecode, const Env& env, FormulaArena<FAlloc>& arena) {
+  NI Term deinterpret_bytecode(const Typed<PIR<A, Alloc>>& pir, bytecode_type bytecode, const Env& env, FormulaArena<FAlloc>& arena) {
     AType sub_aty = pir.types.sub.aty;
-    Ref X = Ref::var(env.name_of(AVar(sub_aty, bytecode.x)));
-    Ref Y = Ref::var(env.name_of(AVar(sub_aty, bytecode.y)));
-    Ref Z = Ref::var(env.name_of(AVar(sub_aty, bytecode.z)));
-    Ref rhs = arena.make(symbol_of(bytecode.op), {Y, Z});
+    Term X = Term::var(env.name_of(AVar(sub_aty, bytecode.x)));
+    Term Y = Term::var(env.name_of(AVar(sub_aty, bytecode.y)));
+    Term Z = Term::var(env.name_of(AVar(sub_aty, bytecode.z)));
+    Term rhs = arena.make(symbol_of(bytecode.op), {Y, Z});
     return arena.make(sig::ZEQ, {X, rhs});
   }
 }
 
 template<class Env, class A, class Alloc, class FAlloc>
-NI Ref deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const Env& env, bool remove_entailed, size_t& num_entailed, FormulaArena<FAlloc>& arena) {
-  battery::vector<Ref, FAlloc> seq(arena.get_allocator());
-  seq.push_back(deinterpret_in(typed(*pir->subdomain(), pir.types.sub), env, arena));
+NI Term deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const Env& env, bool remove_entailed, size_t& num_entailed, FormulaArena<FAlloc>& arena) {
+  battery::vector<Term, FAlloc> children(arena.get_allocator());
+  children.push_back(deinterpret_in(typed(*pir->subdomain(), pir.types.sub), env, arena));
   for(int i = 0; i < pir->num_deductions(); ++i) {
     if(remove_entailed && pir->ask(i)) {
       num_entailed++;
       continue;
     }
-    seq.push_back(impl::deinterpret_bytecode(pir, pir->load_deduce(i), env, arena));
+    children.push_back(impl::deinterpret_bytecode(pir, pir->load_deduce(i), env, arena));
   }
-  return arena.make(sig::AND, battery::span<const Ref>(seq.data(), seq.size()));
+  return arena.make(sig::AND, battery::span<const Term>(children.data(), children.size()));
 }
 
 template<class Env, class A, class Alloc, class FAlloc>
-NI Ref deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const Env& env, FormulaArena<FAlloc>& arena) {
+NI Term deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const Env& env, FormulaArena<FAlloc>& arena) {
   size_t num_entailed = 0;
   return deinterpret_in(pir, env, false, num_entailed, arena);
 }
 
 template<class I, class Env, class A, class Alloc, class FAlloc>
-NI Ref deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const I& intermediate, const Env& env, FormulaArena<FAlloc>& arena) {
-  battery::vector<Ref, FAlloc> seq(arena.get_allocator());
-  seq.push_back(deinterpret_in(typed(*pir->subdomain(), pir.types.sub), intermediate.sub_value, env, arena));
+NI Term deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const I& intermediate, const Env& env, FormulaArena<FAlloc>& arena) {
+  battery::vector<Term, FAlloc> children(arena.get_allocator());
+  children.push_back(deinterpret_in(typed(*pir->subdomain(), pir.types.sub), intermediate.sub_value, env, arena));
   for(int i = 0; i < intermediate.bytecodes.size(); ++i) {
-    seq.push_back(impl::deinterpret_bytecode(pir, intermediate.bytecodes[i], env, arena));
+    children.push_back(impl::deinterpret_bytecode(pir, intermediate.bytecodes[i], env, arena));
   }
-  return arena.make(sig::AND, battery::span<const Ref>(seq.data(), seq.size()));
+  return arena.make(sig::AND, battery::span<const Term>(children.data(), children.size()));
 }
 
 } // namespace lala
@@ -1447,7 +1447,7 @@ struct interpreted_cn {
  * An objective already fixed to a constant is ignored (warning), as it makes the problem a
  * satisfaction problem. */
 template <bool diagnose = false, class FAlloc, class Env>
-CUDA NI bool interpret_objective(const lala::FormulaArena<FAlloc>& arena, lala::Ref f, Env& env, lala::AType store_aty, Objective& objective, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_objective(const lala::FormulaArena<FAlloc>& arena, lala::Term f, Env& env, lala::AType store_aty, Objective& objective, IDiagnostics& diagnostics) {
   const char* name = "Objective";
   assert(arena.is_app(f) && (arena.op(f) == lala::sig::MINIMIZE || arena.op(f) == lala::sig::MAXIMIZE));
   if(arena.child(f, 0).is_var()) {
@@ -1473,10 +1473,10 @@ CUDA NI bool interpret_objective(const lala::FormulaArena<FAlloc>& arena, lala::
 
 /** Interpret a predicate of the form `search(VariableOrder, ValueOrder, x_1, x_2, ..., x_n)` in `strat`, where `x_1, ..., x_n` are variables of the store typed `store_aty`. */
 template <bool diagnose = false, class FAlloc, class Env, class Alloc>
-CUDA NI bool interpret_strategy(const lala::FormulaArena<FAlloc>& arena, lala::Ref f, Env& env, lala::AType store_aty, StrategyType<Alloc>& strat, IDiagnostics& diagnostics) {
+CUDA NI bool interpret_strategy(const lala::FormulaArena<FAlloc>& arena, lala::Term f, Env& env, lala::AType store_aty, StrategyType<Alloc>& strat, IDiagnostics& diagnostics) {
   const char* name = "SearchStrategy";
   // The variable and value orders are nullary extended symbols, e.g., `input_order`.
-  auto is_order = [&arena](lala::Ref t) { return arena.is_app(t) && !arena.is_builtin(t) && arena.arity(t) == 0; };
+  auto is_order = [&arena](lala::Term t) { return arena.is_app(t) && !arena.is_builtin(t) && arena.arity(t) == 0; };
   if(!(arena.is_app(f)
     && arena.op(f) == "search"
     && arena.arity(f) >= 2
@@ -1526,7 +1526,7 @@ CUDA NI bool interpret_strategy(const lala::FormulaArena<FAlloc>& arena, lala::R
 /** Route each conjunct of the constraint network to the element interpreting it.
  * `true` is interpreted exactly since all the elements involved preserve the top element. */
 template <bool diagnose = false, class IProp, class FAlloc, class Env, class Alloc>
-CUDA NI bool interpret_cn_in(const lala::Typed<IProp>& iprop, const lala::FormulaArena<FAlloc>& arena, lala::Ref f, Env& env,
+CUDA NI bool interpret_cn_in(const lala::Typed<IProp>& iprop, const lala::FormulaArena<FAlloc>& arena, lala::Term f, Env& env,
   interpreted_cn<IProp, Alloc>& intermediate, IDiagnostics& diagnostics)
 {
   if(arena.is_true(f)) {
