@@ -508,7 +508,7 @@ public:
     if(num_vars == 0) {
       return;
     }
-    // The nodes replaced by the stages are reclaimed before the second interpretation.
+    // The blocks replaced by the stages are reclaimed before the second interpretation.
     arena.compact();
     arena.shrink_to_fit();
     allocate(num_vars, false);

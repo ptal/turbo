@@ -21,7 +21,7 @@ namespace fs = std::filesystem;
 using Itv = ZInterval<int>;
 using IStore = VStore<Itv, standard_allocator>;
 
-/** `r` where the variables are renamed by `names` (new nodes are built only where something is renamed). */
+/** `r` where the variables are renamed by `names` (new terms are built only where something is renamed). */
 Ref rename(Arena& a, Ref r, const std::unordered_map<SymID, SymID>& names) {
   if(r.is_var()) {
     auto it = names.find(r.var());

@@ -40,7 +40,7 @@ inline AType abstract_type_of(const STerm& f, const AbstractTypes& types) {
   return UNTYPED;
 }
 
-/** The conjunction of the roots of `arena`, as one node: the interpretation functions take a single formula. */
+/** The conjunction of the roots of `arena`, as one term: the interpretation functions take a single formula. */
 inline Ref conjunction_of_roots(Arena& arena) {
   return arena.make(AND, arena.roots());
 }
