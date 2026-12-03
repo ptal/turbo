@@ -18,10 +18,10 @@ std::optional<AVar> interpret2(Env& env, const char* fzn) {
   Arena arena;
   EXPECT_TRUE(parse_flatzinc_str<standard_allocator>(fzn, arena, types));
   EXPECT_EQ(arena.roots().size(), 1);
-  Term f = arena.roots()[0];
+  Term term = arena.roots()[0];
   AVar avar;
   IDiagnostics diagnostics;
-  if(interpret_in(arena, f, env, abstract_type_of(arena, f, types), avar, diagnostics)) {
+  if(interpret_in(arena, term, env, abstract_type_of(arena, term, types), avar, diagnostics)) {
     return {avar};
   }
   else {

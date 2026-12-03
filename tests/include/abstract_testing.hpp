@@ -28,10 +28,10 @@ using Arena = FormulaArena<standard_allocator>;
 static SymID var_x = "x";
 static SymID var_y = "y";
 
-/** The abstract type given to the declaration `f` (a term of `arena`) by an annotation `abstract(n)`, or `UNTYPED`. */
-inline AType abstract_type_of(const Arena& arena, Term f, const AbstractTypes& types) {
-  if(arena.is_exists(f)) {
-    auto it = types.find(arena.exists_var(f));
+/** The abstract type given to the declaration `term` (a term of `arena`) by an annotation `abstract(n)`, or `UNTYPED`. */
+inline AType abstract_type_of(const Arena& arena, Term term, const AbstractTypes& types) {
+  if(arena.is_exists(term)) {
+    auto it = types.find(arena.exists_var(term));
     if(it != types.end()) {
       return it->second;
     }
@@ -64,9 +64,9 @@ inline VarEnv<standard_allocator> env_with(const char* fzn) {
   Arena arena;
   EXPECT_TRUE(parse_flatzinc_str<standard_allocator>(fzn, arena, types)) << fzn;
   IDiagnostics diagnostics;
-  for(Term r : arena.roots()) {
+  for(Term root : arena.roots()) {
     AVar avar;
-    EXPECT_TRUE(interpret_in(arena, r, env, abstract_type_of(arena, r, types), avar, diagnostics));
+    EXPECT_TRUE(interpret_in(arena, root, env, abstract_type_of(arena, root, types), avar, diagnostics));
   }
   return env;
 }
@@ -91,23 +91,22 @@ void interpret_must_error(const char* fzn, VarEnv<standard_allocator> env = VarE
   static_assert(kind == IKind::TELL || lattice_properties<L>::is_abstract_universe);
   Arena arena;
   EXPECT_TRUE(parse_flatzinc_str<standard_allocator>(fzn, arena)) << fzn;
-  Term r = conjunction_of_roots(arena);
-  Term f = r;
+  Term term = conjunction_of_roots(arena);
   IDiagnostics diagnostics;
   lala::atypes<L> types;
   L value = make_top<L>(env, types);
   bool res;
   if constexpr(lattice_properties<L>::is_abstract_universe) {
-    res = ginterpret_in<kind, true>(arena, f, env, value, diagnostics);
+    res = ginterpret_in<kind, true>(arena, term, env, value, diagnostics);
   }
   else {
     if constexpr(kind == IKind::TELL) {
       typename L::template tell_type<standard_allocator> tell;
-      res = top_level_ginterpret_in<kind, true>(typed(value, types), arena, f, env, tell, diagnostics);
+      res = top_level_ginterpret_in<kind, true>(typed(value, types), arena, term, env, tell, diagnostics);
     }
     else {
       typename L::template ask_type<standard_allocator> ask;
-      res = top_level_ginterpret_in<kind, true>(typed(value, types), arena, f, env, ask, diagnostics);
+      res = top_level_ginterpret_in<kind, true>(typed(value, types), arena, term, env, ask, diagnostics);
     }
   }
   if(res) {
@@ -127,20 +126,19 @@ template <IKind kind, bool ternarize_formula = false, class L>
 void interpret_must_succeed(const char* fzn, L& value, VarEnv<standard_allocator>& env, bool has_warning = false) {
   static_assert(kind == IKind::TELL || lattice_properties<L>::is_abstract_universe);
   Arena arena;
-  Term r = parse_and_normalize(fzn, arena, env, ternarize_formula);
-  Term f = r;
+  Term term = parse_and_normalize(fzn, arena, env, ternarize_formula);
   IDiagnostics diagnostics;
   bool res;
   if constexpr(lattice_properties<L>::is_abstract_universe) {
-    res = ginterpret_in<kind, true>(arena, f, env, value, diagnostics);
+    res = ginterpret_in<kind, true>(arena, term, env, value, diagnostics);
   }
   else {
     if constexpr(kind == IKind::TELL) {
-      res = interpret_and_tell<true>(arena, f, env, value, default_atypes<L>(), diagnostics);
+      res = interpret_and_tell<true>(arena, term, env, value, default_atypes<L>(), diagnostics);
     }
     else {
       typename L::template ask_type<standard_allocator> ask;
-      res = top_level_ginterpret_in<kind, true>(typed(value, default_atypes<L>()), arena, f, env, ask, diagnostics);
+      res = top_level_ginterpret_in<kind, true>(typed(value, default_atypes<L>()), arena, term, env, ask, diagnostics);
     }
   }
   if(!res) {
@@ -158,10 +156,10 @@ void interpret_must_succeed(const char* fzn, L& value, VarEnv<standard_allocator
 template <class L, bool ternarize_formula = false>
 L create_and_interpret_and_tell(const char* fzn, VarEnv<standard_allocator>& env, lala::atypes<L>& types, bool has_warning = false) {
   Arena arena;
-  Term r = parse_and_normalize(fzn, arena, env, ternarize_formula);
-  printf("normalized:\n"); arena.print(r, true); printf("\n");
+  Term term = parse_and_normalize(fzn, arena, env, ternarize_formula);
+  printf("normalized:\n"); arena.print(term, true); printf("\n");
   IDiagnostics diagnostics;
-  auto value = create_and_interpret_and_tell<L, true>(arena, r, env, types, diagnostics);
+  auto value = create_and_interpret_and_tell<L, true>(arena, term, env, types, diagnostics);
   if(diagnostics.is_fatal()) {
     diagnostics.print();
   }
@@ -200,11 +198,11 @@ void expect_both_interpret_equal_to(const char* fzn, const L& expect, const VarE
 template <class L, bool ternarize_formula = false>
 bool interpret_and_ask(const char* fzn, L& value, VarEnv<standard_allocator>& env, bool has_warning = false) {
   Arena arena;
-  Term r = parse_and_normalize(fzn, arena, env, ternarize_formula);
-  printf("normalized:\n"); arena.print(r, true); printf("\n");
+  Term term = parse_and_normalize(fzn, arena, env, ternarize_formula);
+  printf("normalized:\n"); arena.print(term, true); printf("\n");
   IDiagnostics diagnostics;
   typename L::template ask_type<standard_allocator> ask;
-  if(!ginterpret_in<IKind::ASK, true>(typed(value, default_atypes<L>()), arena, r, env, ask, diagnostics)) {
+  if(!ginterpret_in<IKind::ASK, true>(typed(value, default_atypes<L>()), arena, term, env, ask, diagnostics)) {
     diagnostics.print();
     EXPECT_TRUE(false) << "The formula should be (ask-)interpretable: " << fzn;
   }

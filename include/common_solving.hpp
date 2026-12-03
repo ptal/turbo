@@ -415,12 +415,12 @@ public:
     battery::vector<Term, basic_allocator_type> rs(basic_allocator);
     rs.reserve(arena.roots().size() + 2);
     for(size_t i = 0; i < arena.roots().size(); ++i) {
-      Term r = arena.roots()[i];
-      rs.push_back(r);
-      if(arena.is_app_of(r, sig::MAXIMIZE) && arena.child(r, 0).is_var()) {
+      Term root = arena.roots()[i];
+      rs.push_back(root);
+      if(arena.is_app_of(root, sig::MAXIMIZE) && arena.child(root, 0).is_var()) {
         SymID minimize_obj("__MINIMIZE_OBJ");
         const auto& sort = battery::get<1>(max_var);
-        Term x = arena.child(r, 0);
+        Term x = arena.child(root, 0);
         rs.push_back(arena.make_exists(minimize_obj, sort));
         Term neg = arena.make(sort.is_real() ? sig::RNEG : sig::ZNEG, {x});
         rs.push_back(arena.make(sort.is_real() ? sig::REQ : sig::ZEQ, {Term::var(minimize_obj), neg}));

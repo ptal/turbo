@@ -22,26 +22,26 @@ using Itv = ZInterval<int>;
 using IStore = VStore<Itv, standard_allocator>;
 
 /** `r` where the variables are renamed by `names` (new terms are built only where something is renamed). */
-Term rename(Arena& a, Term r, const std::unordered_map<SymID, SymID>& names) {
-  if(r.is_var()) {
-    auto it = names.find(r.var());
-    return it == names.end() ? r : Term::var(it->second);
+Term rename(Arena& a, Term term, const std::unordered_map<SymID, SymID>& names) {
+  if(term.is_var()) {
+    auto it = names.find(term.var());
+    return it == names.end() ? term : Term::var(it->second);
   }
-  else if(a.is_exists(r)) {
-    auto it = names.find(a.exists_var(r));
-    return it == names.end() ? r : a.make_exists(it->second, a.exists_sort(r));
+  else if(a.is_exists(term)) {
+    auto it = names.find(a.exists_var(term));
+    return it == names.end() ? term : a.make_exists(it->second, a.exists_sort(term));
   }
-  else if(a.is_app(r)) {
+  else if(a.is_app(term)) {
     std::vector<Term> cs;
     bool changed = false;
     // `make` can reallocate the arena: the children are read by index, not through a span.
-    for(size_t i = 0; i < a.arity(r); ++i) {
-      cs.push_back(rename(a, a.child(r, i), names));
-      changed |= cs.back() != a.child(r, i);
+    for(size_t i = 0; i < a.arity(term); ++i) {
+      cs.push_back(rename(a, a.child(term, i), names));
+      changed |= cs.back() != a.child(term, i);
     }
-    return changed ? a.make(a.op(r), battery::span<const Term>(cs.data(), cs.size()), false) : r;
+    return changed ? a.make(a.op(term), battery::span<const Term>(cs.data(), cs.size()), false) : term;
   }
-  return r;
+  return term;
 }
 
 /** The temporary variables of the ternary form are anonymous (`SymID::fresh`).
@@ -50,11 +50,11 @@ Term rename(Arena& a, Term r, const std::unordered_map<SymID, SymID>& names) {
 void name_temporaries(Arena& a) {
   std::unordered_map<SymID, SymID> names;
   int z = 0, b = 0;
-  for(Term r : a.roots()) {
-    if(a.is_exists(r)) {
-      SymID x = a.exists_var(r);
+  for(Term root : a.roots()) {
+    if(a.is_exists(root)) {
+      SymID x = a.exists_var(root);
       if(!x.is_named()) {
-        names[x] = SymID(a.exists_sort(r).is_bool() ? "__VAR_B_" + std::to_string(b++) : "__VAR_Z_" + std::to_string(z++));
+        names[x] = SymID(a.exists_sort(root).is_bool() ? "__VAR_B_" + std::to_string(b++) : "__VAR_Z_" + std::to_string(z++));
       }
     }
   }
@@ -66,16 +66,16 @@ void name_temporaries(Arena& a) {
 }
 
 /** Some root of `expected` is `r` (an equality can be reversed). */
-bool contains(const Arena& expected, Arena& a, Term r)
+bool contains(const Arena& expected, Arena& a, Term term)
 {
-  Term reversed = r;
-  if(a.is_app_of(r, sig::ZEQ) && a.arity(r) == 2) {
-    Term l = a.child(r, 0);
-    Term rhs = a.child(r, 1);
+  Term reversed = term;
+  if(a.is_app_of(term, sig::ZEQ) && a.arity(term) == 2) {
+    Term l = a.child(term, 0);
+    Term rhs = a.child(term, 1);
     reversed = a.make(sig::ZEQ, {rhs, l});
   }
   for(Term e : expected.roots()) {
-    if(expected.equal(e, a, r) || expected.equal(e, a, reversed)) {
+    if(expected.equal(e, a, term) || expected.equal(e, a, reversed)) {
       return true;
     }
   }
@@ -127,10 +127,10 @@ void test_ternarize(
     EXPECT_EQ(a.roots().size(), expected.roots().size());
     for (size_t i = 0; i < a.roots().size(); ++i)
     {
-      Term r = a.roots()[i];
-      bool found = contains(expected, a, r);
+      Term root = a.roots()[i];
+      bool found = contains(expected, a, root);
       if(!found) {
-        a.print(r); printf(" not found\n");
+        a.print(root); printf(" not found\n");
       }
       EXPECT_TRUE(found);
     }
@@ -140,13 +140,13 @@ void test_ternarize(
   }
 
   for (size_t i = 0; i < a.roots().size(); ++i) {
-    Term f = a.roots()[i];
+    Term term = a.roots()[i];
     // test the form of the formula
-    if (!::lala::is_extended_ternary_form(a, f)) {
-      bool allowed = (a.is_app(f) && !a.is_builtin(f))
-        || (a.is_app(f) && (a.op(f) == sig::MINIMIZE || a.op(f) == sig::MAXIMIZE || a.op(f) == sig::IN));
+    if (!::lala::is_extended_ternary_form(a, term)) {
+      bool allowed = (a.is_app(term) && !a.is_builtin(term))
+        || (a.is_app(term) && (a.op(term) == sig::MINIMIZE || a.op(term) == sig::MAXIMIZE || a.op(term) == sig::IN));
       if(!allowed) {
-        a.print(f, true); printf("\n");
+        a.print(term, true); printf("\n");
       }
       EXPECT_TRUE(allowed);
     }
