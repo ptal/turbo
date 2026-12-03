@@ -11,7 +11,6 @@
 using namespace lala;
 using namespace battery;
 
-
 template <class Env>
 std::optional<AVar> interpret2(Env& env, const char* fzn) {
   AbstractTypes types;

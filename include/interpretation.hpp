@@ -1410,7 +1410,6 @@ NI Term deinterpret_in(const Typed<PIR<A, Alloc>>& pir, const I& intermediate, c
 
 } // namespace lala
 
-
 /* ------------------------------------------------------------------------------------------- *
  * 7. Constraint network: the top-level dispatch, specific to Turbo's input language
  * ------------------------------------------------------------------------------------------- */
@@ -1580,6 +1579,5 @@ CUDA NI bool interpret_and_tell_cn(IProp& iprop, const lala::atypes<IProp>& type
   }
   return true;
 }
-
 
 #endif

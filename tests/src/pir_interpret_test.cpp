@@ -563,7 +563,6 @@ TEST(PIRTest, ElementConstraint1) {
   deduce_and_test(pir, 12, {Itv(1,2), Itv(11, 11)}, {Itv(2,2), Itv(11,11)}, true);
 }
 
-
 // Constraint of the form "x = 5 xor y = 5".
 TEST(PIRTest, XorConstraint1) {
   VarEnv<standard_allocator> env;
