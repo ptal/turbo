@@ -21,7 +21,7 @@ namespace fs = std::filesystem;
 using Itv = ZInterval<int>;
 using IStore = VStore<Itv, standard_allocator>;
 
-/** `r` where the variables are renamed by `names` (new terms are built only where something is renamed). */
+/** `term` where the variables are renamed by `names` (new terms are built only where something is renamed). */
 Term rename(Arena& a, Term term, const std::unordered_map<SymID, SymID>& names) {
   if(term.is_var()) {
     auto it = names.find(term.var());
@@ -65,7 +65,7 @@ void name_temporaries(Arena& a) {
   a.set_roots(battery::span<const Term>(roots.data(), roots.size()));
 }
 
-/** Some root of `expected` is `r` (an equality can be reversed). */
+/** Some root of `expected` is `term` (an equality can be reversed). */
 bool contains(const Arena& expected, Arena& a, Term term)
 {
   Term reversed = term;

@@ -83,7 +83,7 @@ public:
   CUDA NI IDiagnostics(): fatal(false), aty(-2) {}   // -2 is a special value indicating it is a top-level diagnostics.
 
   // If fatal is false, it is considered as a warning.
-  /** The formula that could not be interpreted is the term `uninterpretable_formula` of `arena` (it is copied). */
+  /** The formula that could not be interpreted is `uninterpretable_formula`, a term of `arena` (it is copied). */
   template <class FAlloc>
   CUDA NI IDiagnostics(bool fatal,
     battery::string<allocator_type> ad_name,
@@ -1294,7 +1294,7 @@ NI Term deinterpret_in(const Typed<VStore<U, Alloc>>& store, const I& intermedia
 /* --- PIR --- */
 
 namespace impl {
-  /** We interpret the formula `term` in `intermediate`; only one constraint is added to
+  /** We interpret `term` in `intermediate`; only one constraint is added to
    * `intermediate` if the interpretation succeeds. */
   template <IKind kind, bool diagnose, class FAlloc, class Env, class Intermediate, class A, class Alloc>
   CUDA bool interpret_formula_pir(const Typed<PIR<A, Alloc>>& pir, const FormulaArena<FAlloc>& arena, Term term, Env& env, Intermediate& intermediate, IDiagnostics& diagnostics) {
