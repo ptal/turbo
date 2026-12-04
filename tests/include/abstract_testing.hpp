@@ -10,6 +10,7 @@
 #include "lala/logic/ternarize.hpp"
 #include "lala/lb.hpp"
 #include "lala/ub.hpp"
+#include "lala/logic/ast.hpp"
 #include "lala/flatzinc_parser.hpp"
 
 #include "interpretation.hpp"
@@ -22,27 +23,52 @@
 using namespace lala;
 using namespace battery;
 
-using F = TFormula<standard_allocator>;
+using Arena = FormulaArena<standard_allocator>;
 
 static SymID var_x = "x";
 static SymID var_y = "y";
 
-inline VarEnv<standard_allocator> env_with(const char* fzn) {
-  VarEnv<standard_allocator> env;
-  auto f = parse_flatzinc_str<standard_allocator>(fzn);
-  EXPECT_TRUE(f);
-  IDiagnostics diagnostics;
-  if(f->is(F::Seq) && f->sig() == AND) {
-    for(int i = 0; i < f->seq().size(); ++i) {
-      AVar avar;
-      EXPECT_TRUE(interpret_in(f->seq(i), env, avar, diagnostics));
+/** The abstract type given to the declaration `term` (a term of `arena`) by an annotation `abstract(n)`, or `UNTYPED`. */
+inline AType abstract_type_of(const Arena& arena, Term term, const AbstractTypes& types) {
+  if(arena.is_exists(term)) {
+    auto it = types.find(arena.exists_var(term));
+    if(it != types.end()) {
+      return it->second;
     }
   }
-  else {
-    AVar avar;
-    EXPECT_TRUE(interpret_in(*f, env, avar, diagnostics));
+  return UNTYPED;
+}
+
+/** The conjunction of the roots of `arena`, as one term: the interpretation functions take a single formula. */
+inline Term conjunction_of_roots(Arena& arena) {
+  return arena.make(sig::AND, arena.roots());
+}
+
+/** Parse `fzn` into `arena`, ternarize it (if `ternarize_formula`) and normalize it, as the solver does before interpreting.
+ * \return The conjunction of the roots. */
+inline Term parse_and_normalize(const char* fzn, Arena& arena, const VarEnv<standard_allocator>& env, bool ternarize_formula) {
+  EXPECT_TRUE(parse_flatzinc_str<standard_allocator>(fzn, arena)) << fzn;
+  if(ternarize_formula) {
+    ternarize(arena, env);
+    arena.print(); printf("\n");
   }
-  return std::move(env);
+  battery::vector<Term, standard_allocator> extra;
+  normalize(arena, extra);
+  return conjunction_of_roots(arena);
+}
+
+/** Interpret the declarations of `fzn` in a fresh environment, each in the abstract element given by its annotation `abstract(n)`. */
+inline VarEnv<standard_allocator> env_with(const char* fzn) {
+  VarEnv<standard_allocator> env;
+  AbstractTypes types;
+  Arena arena;
+  EXPECT_TRUE(parse_flatzinc_str<standard_allocator>(fzn, arena, types)) << fzn;
+  IDiagnostics diagnostics;
+  for(Term root : arena.roots()) {
+    AVar avar;
+    EXPECT_TRUE(interpret_in(arena, root, env, abstract_type_of(arena, root, types), avar, diagnostics));
+  }
+  return env;
 }
 
 /** The abstract types given by `make_top` to an abstract element created in an empty environment.
@@ -63,23 +89,24 @@ inline VarEnv<standard_allocator> env_with_x() {
 template<IKind kind, class L>
 void interpret_must_error(const char* fzn, VarEnv<standard_allocator> env = VarEnv<standard_allocator>{}) {
   static_assert(kind == IKind::TELL || lattice_properties<L>::is_abstract_universe);
-  auto f = parse_flatzinc_str<standard_allocator>(fzn);
-  EXPECT_TRUE(f);
+  Arena arena;
+  EXPECT_TRUE(parse_flatzinc_str<standard_allocator>(fzn, arena)) << fzn;
+  Term term = conjunction_of_roots(arena);
   IDiagnostics diagnostics;
   lala::atypes<L> types;
   L value = make_top<L>(env, types);
   bool res;
   if constexpr(lattice_properties<L>::is_abstract_universe) {
-    res = ginterpret_in<kind, true>(*f, env, value, diagnostics);
+    res = ginterpret_in<kind, true>(arena, term, env, value, diagnostics);
   }
   else {
     if constexpr(kind == IKind::TELL) {
       typename L::template tell_type<standard_allocator> tell;
-      res = top_level_ginterpret_in<kind, true>(typed(value, types), *f, env, tell, diagnostics);
+      res = top_level_ginterpret_in<kind, true>(typed(value, types), arena, term, env, tell, diagnostics);
     }
     else {
       typename L::template ask_type<standard_allocator> ask;
-      res = top_level_ginterpret_in<kind, true>(typed(value, types), *f, env, ask, diagnostics);
+      res = top_level_ginterpret_in<kind, true>(typed(value, types), arena, term, env, ask, diagnostics);
     }
   }
   if(res) {
@@ -98,26 +125,20 @@ void both_interpret_must_error(const char* fzn, VarEnv<standard_allocator> env =
 template <IKind kind, bool ternarize_formula = false, class L>
 void interpret_must_succeed(const char* fzn, L& value, VarEnv<standard_allocator>& env, bool has_warning = false) {
   static_assert(kind == IKind::TELL || lattice_properties<L>::is_abstract_universe);
-  using F = TFormula<standard_allocator>;
-  auto f = parse_flatzinc_str<standard_allocator>(fzn);
-  EXPECT_TRUE(f);
-  if(ternarize_formula) {
-    *f = ternarize(*f, env);
-    f->print(); printf("\n");
-  }
-  *f = normalize(*f);
+  Arena arena;
+  Term term = parse_and_normalize(fzn, arena, env, ternarize_formula);
   IDiagnostics diagnostics;
   bool res;
   if constexpr(lattice_properties<L>::is_abstract_universe) {
-    res = ginterpret_in<kind, true>(*f, env, value, diagnostics);
+    res = ginterpret_in<kind, true>(arena, term, env, value, diagnostics);
   }
   else {
     if constexpr(kind == IKind::TELL) {
-      res = interpret_and_tell<true>(*f, env, value, default_atypes<L>(), diagnostics);
+      res = interpret_and_tell<true>(arena, term, env, value, default_atypes<L>(), diagnostics);
     }
     else {
       typename L::template ask_type<standard_allocator> ask;
-      res = top_level_ginterpret_in<kind, true>(typed(value, default_atypes<L>()), *f, env, ask, diagnostics);
+      res = top_level_ginterpret_in<kind, true>(typed(value, default_atypes<L>()), arena, term, env, ask, diagnostics);
     }
   }
   if(!res) {
@@ -131,19 +152,14 @@ void interpret_must_succeed(const char* fzn, L& value, VarEnv<standard_allocator
   EXPECT_EQ(diagnostics.has_warning(), has_warning);
 }
 
-template <class L, bool ternarize_formula = false, class Typing>
-L create_and_interpret_and_type_and_tell(const char* fzn, VarEnv<standard_allocator>& env, lala::atypes<L>& types, Typing&& typing, bool has_warning = false) {
-  auto f = parse_flatzinc_str<standard_allocator>(fzn);
-  EXPECT_TRUE(f);
-  if(ternarize_formula) {
-    *f = ternarize(*f, env);
-    f->print(); printf("\n");
-  }
-  *f = normalize(*f);
-  printf("normalized:\n"); f->print(); printf("\n");
-  typing(*f);
+/** Create an abstract element in `env`, interpret `fzn` in it, and store its abstract types in `types`. */
+template <class L, bool ternarize_formula = false>
+L create_and_interpret_and_tell(const char* fzn, VarEnv<standard_allocator>& env, lala::atypes<L>& types, bool has_warning = false) {
+  Arena arena;
+  Term term = parse_and_normalize(fzn, arena, env, ternarize_formula);
+  printf("normalized:\n"); arena.print(term, true); printf("\n");
   IDiagnostics diagnostics;
-  auto value = create_and_interpret_and_tell<L, true>(*f, env, types, diagnostics);
+  auto value = create_and_interpret_and_tell<L, true>(arena, term, env, types, diagnostics);
   if(diagnostics.is_fatal()) {
     diagnostics.print();
   }
@@ -151,12 +167,6 @@ L create_and_interpret_and_type_and_tell(const char* fzn, VarEnv<standard_alloca
   EXPECT_EQ(diagnostics.has_warning(), has_warning);
   EXPECT_TRUE(value.has_value());
   return std::move(value.value());
-}
-
-/** Create an abstract element in `env`, interpret `fzn` in it, and store its abstract types in `types`. */
-template <class L, bool ternarize_formula = false>
-L create_and_interpret_and_tell(const char* fzn, VarEnv<standard_allocator>& env, lala::atypes<L>& types, bool has_warning = false) {
-  return create_and_interpret_and_type_and_tell<L, ternarize_formula>(fzn, env, types, [](const F&){}, has_warning);
 }
 
 template <class L, bool ternarize_formula = false>
@@ -187,17 +197,12 @@ void expect_both_interpret_equal_to(const char* fzn, const L& expect, const VarE
 
 template <class L, bool ternarize_formula = false>
 bool interpret_and_ask(const char* fzn, L& value, VarEnv<standard_allocator>& env, bool has_warning = false) {
-  auto f = parse_flatzinc_str<standard_allocator>(fzn);
-  EXPECT_TRUE(f);
-  if(ternarize_formula) {
-    *f = ternarize(*f, env);
-    f->print(); printf("\n");
-  }
-  *f = normalize(*f);
-  printf("normalized:\n"); f->print(); printf("\n");
+  Arena arena;
+  Term term = parse_and_normalize(fzn, arena, env, ternarize_formula);
+  printf("normalized:\n"); arena.print(term, true); printf("\n");
   IDiagnostics diagnostics;
   typename L::template ask_type<standard_allocator> ask;
-  if(!ginterpret_in<IKind::ASK, true>(typed(value, default_atypes<L>()), *f, env, ask, diagnostics)) {
+  if(!ginterpret_in<IKind::ASK, true>(typed(value, default_atypes<L>()), arena, term, env, ask, diagnostics)) {
     diagnostics.print();
     EXPECT_TRUE(false) << "The formula should be (ask-)interpretable: " << fzn;
   }
@@ -232,21 +237,22 @@ void generic_abs_test() {
 /** Check that \f$ \llbracket . \rrbracket = \llbracket . \rrbracket \circ \rrbacket . \llbracket \circ \llbracket . \rrbracket \f$ */
 template <class L, bool ternarize_formula = false>
 void check_interpret_idempotence(const char* fzn) {
-  using F = TFormula<standard_allocator>;
   VarEnv<standard_allocator> env1, env2;
   lala::atypes<L> types1, types2;
   L value1 = create_and_interpret_and_tell<L, ternarize_formula>(fzn, env1, types1);
-  F f1 = deinterpret_in(typed(value1, types1), env1);
-  f1.print(true);
+  Arena a1;
+  Term f1 = deinterpret_in(typed(value1, types1), env1, a1);
+  a1.print(f1, true);
   printf("\n");
   L value2 = make_top<L>(env2, types2);
   IDiagnostics diagnostics;
-  EXPECT_TRUE(interpret_and_tell(f1, env2, value2, types2, diagnostics));
+  EXPECT_TRUE(interpret_and_tell(a1, f1, env2, value2, types2, diagnostics));
   EXPECT_EQ(value1, value2);
-  F f2 = deinterpret_in(typed(value2, types2), env2);
-  f2.print(true);
+  Arena a2;
+  Term f2 = deinterpret_in(typed(value2, types2), env2, a2);
+  a2.print(f2, true);
   printf("\n");
-  EXPECT_EQ(f1, f2);
+  EXPECT_TRUE(a1.equal(f1, a2, f2));
 }
 
 #endif

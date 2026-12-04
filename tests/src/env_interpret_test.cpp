@@ -11,14 +11,16 @@
 using namespace lala;
 using namespace battery;
 
-
 template <class Env>
 std::optional<AVar> interpret2(Env& env, const char* fzn) {
-  auto f = parse_flatzinc_str<standard_allocator>(fzn);
-  EXPECT_TRUE(f);
+  AbstractTypes types;
+  Arena arena;
+  EXPECT_TRUE(parse_flatzinc_str<standard_allocator>(fzn, arena, types));
+  EXPECT_EQ(arena.roots().size(), 1);
+  Term term = arena.roots()[0];
   AVar avar;
   IDiagnostics diagnostics;
-  if(interpret_in(*f, env, avar, diagnostics)) {
+  if(interpret_in(arena, term, env, abstract_type_of(arena, term, types), avar, diagnostics)) {
     return {avar};
   }
   else {
@@ -122,4 +124,60 @@ TEST(AST, VarEnv) {
   check_env_state2(env);
   env.restore(snap1);
   check_env_state1(env);
+}
+
+/** The abstract element in which an existential is declared is given by the caller, not by the formula. */
+TEST(VarEnvInterpretation, ExistentialTypedByCaller) {
+  VarEnv<standard_allocator> env;
+  Arena arena;
+  Term x = arena.make_exists(SymID("x"), Sort<standard_allocator>(Sort<standard_allocator>::Int));
+  AVar avar;
+  IDiagnostics diagnostics;
+  EXPECT_FALSE(interpret_in(arena, x, env, UNTYPED, avar, diagnostics)); // No abstract element to declare it in.
+  EXPECT_EQ(env.num_vars(), 0);
+  EXPECT_TRUE(interpret_in(arena, x, env, 2, avar, diagnostics));
+  EXPECT_EQ(avar, AVar(2, 0));
+  EXPECT_EQ(*(env.variable_of("x")->get().avar_of(2)), AVar(2, 0));
+}
+
+/** An occurrence of a variable declared in several abstract elements resolves to the abstract variable of the requested element,
+ * and to the first one declared when the request is `UNTYPED`. */
+TEST(VarEnvInterpretation, OccurrenceInSeveralElements) {
+  using S = Sort<standard_allocator>;
+  VarEnv<standard_allocator> env;
+  AVar avar;
+  IDiagnostics diagnostics;
+  Arena arena;
+  Term x_decl = arena.make_exists(SymID("x"), S(S::Int));
+  EXPECT_TRUE(interpret_in(arena, x_decl, env, 0, avar, diagnostics));
+  EXPECT_TRUE(interpret_in(arena, x_decl, env, 1, avar, diagnostics));
+  Term x = Term::var(SymID("x"));
+  EXPECT_TRUE(interpret_in(arena, x, env, 0, avar, diagnostics));
+  EXPECT_EQ(avar, AVar(0, 0));
+  EXPECT_TRUE(interpret_in(arena, x, env, 1, avar, diagnostics));
+  EXPECT_EQ(avar, AVar(1, 0));
+  EXPECT_TRUE(interpret_in(arena, x, env, UNTYPED, avar, diagnostics));
+  EXPECT_EQ(avar, AVar(0, 0));
+  EXPECT_TRUE(interpret_var_in(arena, x, env, 1, avar, diagnostics));
+  EXPECT_EQ(avar, AVar(1, 0));
+  EXPECT_FALSE(interpret_in(arena, x, env, 2, avar, diagnostics)); // Not declared in the element 2.
+  EXPECT_FALSE(interpret_in(arena, Term::var(SymID("undeclared")), env, 0, avar, diagnostics));
+}
+
+/** The abstract types given by `abstract(n)` come from the parser's side table, and override nothing else. */
+TEST(VarEnvInterpretation, AbstractTypesFromTheParser) {
+  VarEnv<standard_allocator> env;
+  AbstractTypes types;
+  Arena arena;
+  ASSERT_TRUE(parse_flatzinc_str<standard_allocator>("var int: x :: abstract(1); var int: y;", arena, types));
+  ASSERT_EQ(arena.roots().size(), 2);
+  Term x = arena.roots()[0];
+  Term y = arena.roots()[1];
+  AVar avar;
+  IDiagnostics diagnostics;
+  EXPECT_TRUE(interpret_in(arena, x, env, abstract_type_of(arena, x, types), avar, diagnostics));
+  EXPECT_EQ(avar, AVar(1, 0));
+  EXPECT_FALSE(interpret_in(arena, y, env, abstract_type_of(arena, y, types), avar, diagnostics)); // `y` has no abstract type.
+  EXPECT_TRUE(interpret_in(arena, y, env, 0, avar, diagnostics));
+  EXPECT_EQ(avar, AVar(0, 0));
 }

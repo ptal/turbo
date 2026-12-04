@@ -160,8 +160,6 @@ struct AbstractDomains {
 
   using this_type = AbstractDomains<Universe, BasicAllocator, PropAllocator, StoreAllocator>;
 
-  using F = TFormula<basic_allocator_type>;
-
   struct tag_copy_cons{};
   struct tag_gpu_block_copy{};
 
@@ -304,12 +302,11 @@ struct AbstractDomains {
 
 private:
   // We first try to interpret, and if it does not work, we interpret again with the diagnostics mode turned on.
-  template <class F>
-  CUDA bool interpret_and_diagnose_and_tell(const F& f) {
+  CUDA bool interpret_and_diagnose_and_tell(const FormulaArena<basic_allocator_type>& arena) {
     IDiagnostics diagnostics;
-    if(!interpret_and_tell_cn(*iprop, iprop_types, f, env, objective, strategies, diagnostics)) {
+    if(!interpret_and_tell_cn(*iprop, iprop_types, arena, env, objective, strategies, diagnostics)) {
       IDiagnostics diagnostics2;
-      interpret_and_tell_cn<true>(*iprop, iprop_types, f, env, objective, strategies, diagnostics2);
+      interpret_and_tell_cn<true>(*iprop, iprop_types, arena, env, objective, strategies, diagnostics2);
       diagnostics2.print();
       return false;
     }
@@ -317,17 +314,18 @@ private:
   }
 
 public:
-  template <class F>
-  CUDA bool interpret(const F& f) {
+  /** Interpret the formula held by `arena` (the conjunction of its roots). */
+  CUDA bool interpret(const FormulaArena<basic_allocator_type>& arena) {
     if(config.verbose_solving) {
       printf("%% Interpreting the formula...\n");
     }
-    if(!interpret_and_diagnose_and_tell(f)) {
+    if(!interpret_and_diagnose_and_tell(arena)) {
       return false;
     }
     if(config.print_ast) {
       printf("%% Interpreted AST:\n");
-      deinterpret_in(typed(*iprop, iprop_types), env).print();
+      Arena interpreted(basic_allocator);
+      interpreted.print(deinterpret_in(typed(*iprop, iprop_types), env, interpreted), true);
       printf("\n");
     }
     if(config.verbose_solving) {
@@ -356,25 +354,25 @@ public:
     return true;
   }
 
-  using FormulaPtr = battery::shared_ptr<TFormula<basic_allocator_type>, basic_allocator_type>;
+  using Arena = FormulaArena<basic_allocator_type>;
 
-  /** Parse a constraint network in the FlatZinc or XCSP3 format.
-   * The parsed formula is then syntactically simplified (`eval` function).
+  /** Parse a constraint network in the FlatZinc, XCSP3 or TCN format into `arena` (the conjunction of its roots).
+   * The formula is then syntactically simplified in place (stage `eval`).
   */
-  FormulaPtr parse_cn() {
-    FormulaPtr f;
+  void parse_cn(Arena& arena) {
+    bool parsed = false;
     if(config.input_format() == InputFormat::FLATZINC) {
-      f = parse_flatzinc(config.problem_path.data(), solver_output);
+      parsed = parse_flatzinc(std::string(config.problem_path.data()), arena, solver_output);
     }
 #ifdef WITH_XCSP3PARSER
     else if(config.input_format() == InputFormat::XCSP3) {
-      f = parse_xcsp3(config.problem_path.data(), solver_output);
+      parsed = parse_xcsp3(std::string(config.problem_path.data()), arena, solver_output);
     }
 #endif
     else if(config.input_format() == InputFormat::TCN) {
-      f = parse_tcn(config.problem_path.data(), solver_output);
+      parsed = parse_tcn(std::string(config.problem_path.data()), arena, solver_output);
     }
-    if(!f) {
+    if(!parsed) {
       std::cerr << "Could not parse input file." << std::endl;
       exit(EXIT_FAILURE);
     }
@@ -384,13 +382,13 @@ public:
     }
     if(config.print_ast) {
       printf("%% Parsed AST:\n");
-      f->print();
+      arena.print();
       printf("\n");
     }
     // The TCN format is a lower-level language (Booleans are integers), hence it is not checked.
     if(config.input_format() != InputFormat::TCN) {
       WFDiagnostic<basic_allocator_type> diag;
-      if(!is_wellformed(*f, VarEnv<basic_allocator_type>(), diag)) {
+      if(!is_wellformed(arena, VarEnv<basic_allocator_type>(), diag)) {
         printf("%% The input formula is not well-formed.\n");
         diag.print();
         exit(EXIT_FAILURE);
@@ -399,41 +397,36 @@ public:
         printf("%% Input formula is well-formed.\n");
       }
     }
-    stats.print_stat("parsed_variables", num_quantified_vars(*f));
-    stats.print_stat("parsed_constraints", num_constraints(*f));
-    *f = eval(*f);
+    stats.print_stat("parsed_variables", num_quantified_vars(arena));
+    stats.print_stat("parsed_constraints", num_constraints(arena));
+    eval(arena);
     if(config.verbose_solving) {
       printf("%% Formula syntactically simplified.\n");
     }
     if(config.print_ast) {
       printf("%% Simplified AST:\n");
-      f->print();
+      arena.print();
       printf("\n");
     }
-    return f;
   }
 
-  // Given maximize(x), add the variable __MINIMIZE_OBJ with constraint __MINIMIZE_OBJ = -x.
-  void add_minimize_objective_var(F& f, const F::Existential& max_var) {
-    if(f.is(F::Seq)) {
-      if(f.sig() == Sig::MAXIMIZE && f.seq(0).is_variable()) {
+  // Given maximize(x), add the variable __MINIMIZE_OBJ with constraint __MINIMIZE_OBJ = -x, right after maximize(x).
+  void add_minimize_objective_var(Arena& arena, const typename Arena::Existential& max_var) {
+    battery::vector<Term, basic_allocator_type> rs(basic_allocator);
+    rs.reserve(arena.roots().size() + 2);
+    for(size_t i = 0; i < arena.roots().size(); ++i) {
+      Term root = arena.roots()[i];
+      rs.push_back(root);
+      if(arena.is_app_of(root, sig::MAXIMIZE) && arena.child(root, 0).is_var()) {
         SymID minimize_obj("__MINIMIZE_OBJ");
-        f = F::make_binary(f,
-          Sig::AND,
-          F::make_binary(
-            F::make_exists(f.seq(0).type(), minimize_obj, battery::get<1>(max_var)),
-            Sig::AND,
-            F::make_binary(
-              F::make_lvar(f.seq(0).type(), minimize_obj),
-              battery::get<1>(max_var).is_real() ? Sig::REQ : Sig::ZEQ,
-              F::make_unary(battery::get<1>(max_var).is_real() ? Sig::RNEG : Sig::ZNEG, f.seq(0)))));
-      }
-      else if(f.sig() == Sig::AND) {
-        for(int i = 0; i < f.seq().size(); ++i) {
-          add_minimize_objective_var(f.seq(i), max_var);
-        }
+        const auto& sort = battery::get<1>(max_var);
+        Term x = arena.child(root, 0);
+        rs.push_back(arena.make_exists(minimize_obj, sort));
+        Term neg = arena.make(sort.is_real() ? sig::RNEG : sig::ZNEG, {x});
+        rs.push_back(arena.make(sort.is_real() ? sig::REQ : sig::ZEQ, {Term::var(minimize_obj), neg}));
       }
     }
+    arena.set_roots(battery::span<const Term>(rs.data(), rs.size()));
   }
 
   void print_preprocessing_stats(const SimplifierStats& preprocessing_stats) const {
@@ -444,13 +437,14 @@ public:
     stats.print_array_stat("preprocessing_eliminated_variables", preprocessing_stats.eliminated_useless_variables_, [](auto v) { return std::to_string(v); });
   }
 
-  void preprocess_tcn(F& f) {
-    f = ternarize(f, VarEnv<BasicAllocator>(), {0,1,2});
-    battery::vector<F> extra;
-    f = normalize(f, extra);
-    size_t num_vars = num_quantified_vars(f);
+  /** The preprocessing of the formula held by `arena`: each stage rewrites the formula in place. */
+  void preprocess_tcn(Arena& arena) {
+    ternarize(arena, VarEnv<BasicAllocator>(), {0,1,2});
+    battery::vector<Term, basic_allocator_type> extra(basic_allocator);
+    normalize(arena, extra);
+    size_t num_vars = num_quantified_vars(arena);
     allocate(num_vars, true);
-    if(!interpret(f)) {
+    if(!interpret(arena)) {
       exit(EXIT_FAILURE);
     }
     analyze_tcn("tcn");
@@ -461,8 +455,9 @@ public:
       simplifier->initialize(num_vars, 0);
       return;
     }
-    auto& tnf = f.seq();
-    simplifier->initialize_tnf(num_vars, tnf);
+    // The TNF is the roots of the arena: the simplifier edits them in place.
+    battery::span<const Term> tnf = arena.roots();
+    simplifier->initialize_tnf(num_vars, arena, tnf);
     SimplifierStats preprocessing_stats;
     UB<bool> has_changed = true;
     GaussSeidelIteration fp_engine;
@@ -477,33 +472,34 @@ public:
       if(has_changed) {
         simplifier->meet_equivalence_classes();
       }
-      has_changed.join(simplifier->algebraic_simplify(tnf, preprocessing_stats));
-      simplifier->eliminate_entailed_constraints(tnf, preprocessing_stats,
-        [&](const auto& constraint) {
+      has_changed.join(simplifier->algebraic_simplify(arena, preprocessing_stats));
+      simplifier->eliminate_entailed_constraints(arena, tnf, preprocessing_stats,
+        [&](Term constraint) {
           IDiagnostics diagnostics;
           typename IProp::template ask_type<basic_allocator_type> ask_value;
-          bool ok = interpret_ask_in(typed(*iprop, iprop_types), constraint, env, ask_value, diagnostics);
+          bool ok = interpret_ask_in(typed(*iprop, iprop_types), arena, constraint, env, ask_value, diagnostics);
           assert(ok);
           return ok && iprop->ask(ask_value);
         });
       // if(num_vars < 1000000) { // otherwise ICSE is too slow, needs to be improved.
-        has_changed.join(simplifier->i_cse(tnf, preprocessing_stats));
+        has_changed.join(simplifier->i_cse(arena, tnf, preprocessing_stats));
       // }
       if(has_changed) {
         simplifier->meet_equivalence_classes();
       }
       // In theory, this could be done only at the end, but as we are statistics freak, we do it at every iteration to know how many variables are eliminated at each step.
-      simplifier->eliminate_useless_variables(tnf, preprocessing_stats);
+      simplifier->eliminate_useless_variables(arena, tnf, preprocessing_stats);
     }
     print_preprocessing_stats(preprocessing_stats);
-    f = simplifier->deinterpret(tnf, true);
-    F extra_f = F::make_nary(AND, std::move(extra));
-    simplifier->substitute(extra_f);
+    simplifier->deinterpret(arena, true);
+    // The extra-logical formulas (objective, search strategies) are added back, substituted.
+    for(size_t i = 0; i < extra.size(); ++i) {
+      arena.push_root(simplifier->substitute(arena, extra[i]));
+    }
     if(config.verbose_solving) {
       printf("%% Formula simplified.\n");
     }
-    F f2 = F::make_binary(std::move(f), AND, std::move(extra_f));
-    num_vars = num_quantified_vars(f2);
+    num_vars = num_quantified_vars(arena);
     if(iprop->is_bot()) {
       return;
     }
@@ -511,8 +507,11 @@ public:
     if(num_vars == 0) {
       return;
     }
+    // The blocks replaced by the stages are reclaimed before the second interpretation.
+    arena.compact();
+    arena.shrink_to_fit();
     allocate(num_vars, false);
-    if(!interpret(f2)) {
+    if(!interpret(arena)) {
       exit(EXIT_FAILURE);
     }
     analyze_tcn("preprocessed_tcn");
@@ -521,11 +520,11 @@ public:
   /** Load a TCN file directly into the abstract domain, skipping ternarization,
    *  normalization and simplification. Constraints are interpreted in the exact
    *  order they appear in the file. */
-  void load_tcn(F& f) {
-    size_t num_vars = num_quantified_vars(f);
+  void load_tcn(Arena& arena) {
+    size_t num_vars = num_quantified_vars(arena);
     allocate(num_vars, true);
     iprop->disable_sort_bytecodes();
-    if(!interpret(f)) {
+    if(!interpret(arena)) {
       exit(EXIT_FAILURE);
     }
     analyze_tcn("tcn");
@@ -574,24 +573,25 @@ public:
 
   void preprocess() {
     auto start = stats.start_timer_host();
-    FormulaPtr f_ptr = parse_cn();
+    Arena arena(basic_allocator);
+    parse_cn(arena);
     if(!config.disable_network_analysis) {
-        analyze_cn(*f_ptr);
+        analyze_cn(arena);
     }
     stats.print_stat("abstract_domain", name_of_abstract_domain());
     stats.print_stat("entailed_prop_removal", name_of_entailed_removal());
-    auto max_var = find_maximize_var(*f_ptr);
+    auto max_var = find_maximize_var(arena);
     if(max_var.has_value()) {
-      auto max_var_decl = find_existential_of(*f_ptr, max_var.value());
+      auto max_var_decl = find_existential_of(arena, max_var.value());
       if(max_var_decl.has_value()) {
-        add_minimize_objective_var(*f_ptr, max_var_decl.value());
+        add_minimize_objective_var(arena, max_var_decl.value());
       }
     }
     if(config.input_format() == InputFormat::TCN) {
-      load_tcn(*f_ptr);
+      load_tcn(arena);
     }
     else {
-      preprocess_tcn(*f_ptr);
+      preprocess_tcn(arena);
     }
     dump_preprocessed_tcn_if_needed();
     push_eps_strategy();
@@ -671,8 +671,8 @@ private:
   }
 
   struct TCNStatistics {
-    std::unordered_map<Sig, size_t> ops;
-    std::unordered_map<Sig, size_t> reified_predicates;
+    std::unordered_map<SymID, size_t> ops;
+    std::unordered_map<SymID, size_t> reified_predicates;
     std::vector<size_t> vars_occurrences;
 
     std::unordered_map<size_t, size_t> histogram_assigned_vars_degree;
@@ -713,27 +713,28 @@ private:
        * Here, we check the domain of the variable `x` to see if it is a singleton domain or not, in order to decide whether we have a reified predicate or not.
        */
       auto xdom = iprop->project(bytecode.x);
+      SymID op = symbol_of(bytecode.op);
       // = and <= cases.
-      if(is_arithmetic_comparison(bytecode.op)) {
+      if(is_arithmetic_comparison(op)) {
         // Not reified case.
         if(xdom.lb().load() == xdom.ub().load()) {
           // Negated case.
           if(xdom.lb().load() == 0) {
-            stats_tcn.ops[negate_arithmetic_comparison(bytecode.op)]++;
+            stats_tcn.ops[negate_arithmetic_comparison(op)]++;
           }
           else {
-            stats_tcn.ops[bytecode.op]++;
+            stats_tcn.ops[op]++;
           }
         }
         // Reified case.
         else {
-          stats_tcn.ops[bytecode.op]++;
-          stats_tcn.reified_predicates[bytecode.op]++;
+          stats_tcn.ops[op]++;
+          stats_tcn.reified_predicates[op]++;
         }
       }
       // Arithmetic operators case.
       else {
-        stats_tcn.ops[bytecode.op]++;
+        stats_tcn.ops[op]++;
       }
     }
     for(size_t i = 0; i < store->vars(); ++i) {
