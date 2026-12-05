@@ -62,15 +62,11 @@ struct UnifiedData {
   /** The memory configuration of each block. */
   MemoryConfig mem_config;
 
-  UnifiedData(const CP<Itv>& cp, MemoryConfig mem_config)
+  /** The number of blocks and of subproblems are set once the memory of a block is known (see `barebones_dive_and_solve`). */
+  UnifiedData(const CP<Itv>& cp)
    : root(GridCP::tag_gpu_block_copy{}, false, cp)
    , stop(false)
-   , mem_config(mem_config)
-  {
-    size_t num_subproblems = 1;
-    num_subproblems <<= root.config.subproblems_power;
-    root.stats.eps_num_subproblems = num_subproblems;
-  }
+  {}
 };
 
 struct GridData;
@@ -460,6 +456,7 @@ struct GridData {
 int max_num_blocks(const CP<Itv>&, const cudaDeviceProp&);
 void configure_stack(const CP<Itv>&, const cudaDeviceProp&);
 void configure_blocks(CP<Itv>&, int max_blocks, MemoryConfig&, const cudaDeviceProp&);
+MemoryConfig probe_memory(UnifiedData&, bt::unique_ptr<GridData, bt::global_allocator>*);
 __global__ void initialize_global_data(UnifiedData*, bt::unique_ptr<GridData, bt::global_allocator>*);
 __global__ void gpu_barebones_solve(UnifiedData*, GridData*);
 template <class FPEngine>
@@ -496,37 +493,19 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
   CUDA_CHECK(cudaDeviceGetLimit(&heap_bytes, cudaLimitMallocHeapSize));
   cp.stats.print_memory_statistics(cp.config.verbose_solving, "heap_memory", heap_bytes);
 
-  /** II. The probe: we run the solver on a single block until the root node is propagated, to measure the memory used by each component of a block (see `MemoryConfig`). */
-  int subproblems_power = cp.config.subproblems_power;
-  cp.stats.num_blocks = 1;
-  cp.config.subproblems_power = 0;
-  MemoryConfig probe_config;
-  probe_config.allocate_probe_arena();
-  auto unified_data = bt::make_unique<UnifiedData, ConcurrentAllocator>(cp, probe_config);
-  unified_data->root.config.stop_after_n_nodes = 1;
+  /** II. We measure the memory used by a block (see `probe_memory`).
+   * The unified data and the grid data are created once, and reused for solving. */
+  auto unified_data = bt::make_unique<UnifiedData, ConcurrentAllocator>(cp);
   auto grid_data = bt::make_unique<bt::unique_ptr<GridData, bt::global_allocator>, ConcurrentAllocator>();
-  initialize_global_data<<<1,1>>>(unified_data.get(), grid_data.get());
-  check_kernel_launch("initialize_global_data");
-  CUDA_CHECK(cudaDeviceSynchronize());
-  gpu_barebones_solve<<<1, CUDA_THREADS_PER_BLOCK, 0>>>(unified_data.get(), grid_data->get());
-  check_kernel_launch("gpu_barebones_solve");
-  CUDA_CHECK(cudaDeviceSynchronize());
-  deallocate_global_data<<<1,1>>>(grid_data.get());
-  check_kernel_launch("deallocate_global_data");
-  CUDA_CHECK(cudaDeviceSynchronize());
-  MemoryConfig mem_config = unified_data->mem_config;
-  mem_config.free_arena();
+  MemoryConfig mem_config = probe_memory(*unified_data, grid_data.get());
 
   /** III. Knowing the memory of a block, we configure the number of blocks and the shared memory, and allocate the global memory of all blocks. */
-  cp.config.subproblems_power = subproblems_power;
   configure_blocks(cp, max_blocks, mem_config, deviceProp);
   auto& uroot = unified_data->root;
-  uroot.config.stop_after_n_nodes = cp.config.stop_after_n_nodes;
   uroot.config.subproblems_power = cp.config.subproblems_power;
   uroot.stats.num_blocks = cp.stats.num_blocks;
   uroot.stats.eps_num_subproblems = size_t{1} << cp.config.subproblems_power;
   unified_data->mem_config = mem_config;
-  unified_data->stop.clear();
 
   /** IV. Solving. */
   initialize_global_data<<<1,1>>>(unified_data.get(), grid_data.get());
@@ -597,6 +576,34 @@ void configure_stack(const CP<Itv>& cp, const cudaDeviceProp& deviceProp) {
     size_t total_stack_size = deviceProp.multiProcessorCount * deviceProp.maxThreadsPerMultiProcessor * config.stack_kb * 1000;
     cp.stats.print_memory_statistics(config.verbose_solving, "stack_memory", total_stack_size);
   }
+}
+
+/** The probe: we run the solver on a single block until the root node is propagated, to measure the memory used by each component of a block and by the grid data (see `MemoryConfig`).
+ * The configuration of `unified_data` is changed for the probe and restored afterwards, except the number of blocks and of subproblems, which are set once the number of blocks is known.
+ * \return The memory configuration with the measured sizes, all components being in global memory.
+ */
+MemoryConfig probe_memory(UnifiedData& unified_data, bt::unique_ptr<GridData, bt::global_allocator>* grid_data) {
+  auto& root = unified_data.root;
+  size_t stop_after_n_nodes = root.config.stop_after_n_nodes;
+  root.config.stop_after_n_nodes = 1;
+  root.config.subproblems_power = 0;
+  root.stats.num_blocks = 1;
+  root.stats.eps_num_subproblems = 1;
+  unified_data.mem_config.allocate_probe_arena();
+  initialize_global_data<<<1,1>>>(&unified_data, grid_data);
+  check_kernel_launch("initialize_global_data");
+  CUDA_CHECK(cudaDeviceSynchronize());
+  gpu_barebones_solve<<<1, CUDA_THREADS_PER_BLOCK, 0>>>(&unified_data, grid_data->get());
+  check_kernel_launch("gpu_barebones_solve");
+  CUDA_CHECK(cudaDeviceSynchronize());
+  deallocate_global_data<<<1,1>>>(grid_data);
+  check_kernel_launch("deallocate_global_data");
+  CUDA_CHECK(cudaDeviceSynchronize());
+  unified_data.mem_config.free_arena();
+  unified_data.mem_config.probing = false;
+  root.config.stop_after_n_nodes = stop_after_n_nodes;
+  unified_data.stop.clear();
+  return unified_data.mem_config;
 }
 
 /** After the probe, we know how much memory a block needs.
