@@ -225,8 +225,7 @@ struct MemoryConfig {
     }
   }
 
-  /** The global memory required by `n` blocks, including the grid region.
-   * It is equal to `grid_bytes() + n * block_section_bytes()` (with `num_blocks = n`) because `block_section_bytes()` is a multiple of 16 bytes. */
+  /** The global memory required by `n` blocks, including the grid region. */
   size_t arena_bytes_for(size_t n) const {
     return align16(grid_fixed_bytes + n * bytes_per_block_in_global_mem());
   }

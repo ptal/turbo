@@ -633,7 +633,7 @@ void configure_blocks(CP<Itv>& cp, int max_blocks, MemoryConfig& mem_config, con
     }
     // The free memory is only an estimate, and other processes can allocate memory in the meantime: we retry with fewer blocks.
     CUDA_CHECK(cudaMemGetInfo(&free_mem, &total_mem));
-    num_blocks = std::min(num_blocks - std::max(size_t{1}, num_blocks / 10), fitting_blocks(free_mem));
+    num_blocks = std::min(num_blocks - 1, fitting_blocks(free_mem));
   }
   cp.stats.num_blocks = static_cast<int>(num_blocks);
   if(config.verbose_solving >= 1 && cp.stats.num_blocks < max_blocks) {
