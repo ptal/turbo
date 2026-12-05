@@ -19,8 +19,7 @@ int main(int argc, char** argv) {
   catch (std::exception &e)
   {
     std::cout.flush();
-    std::cerr << "\n\tUnexpected exception:\n";
-    std::cerr << "\t" << e.what() << std::endl;
+    std::cerr << "%%% ERROR: " << e.what() << std::endl;
     exit(EXIT_FAILURE);
   }
   return 0;
