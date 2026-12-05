@@ -37,7 +37,7 @@ void usage_and_exit(const std::string& program_name) {
   std::cout << "\t-version 1.0.0: A version identifier that is printed as statistics to know which version of Turbo was used to solve an instance. It is only for documentation and replicability purposes." << std::endl;
   std::cout << "\t-hardware \"Intel Core i9-10900X@3.7GHz;24GO DDR4;NVIDIA RTX A5000\": The description of the hardware on which the solver is executed (\"CPU;RAM;GPU\"). It is only for documentation and replicability purposes." << std::endl;
   std::cout << "\t-cutnodes 1000: Stop the solver when 1000 nodes have been explored in a subproblem (0 for no limit)." << std::endl;
-  std::cout << "\t-maxdepth 10000: Maximum depth of the search tree of each subproblem (barebones only). It is the size of the stack of decisions allocated for each block. A block reaching it stops, and the search is not exhaustive (default: 10000)." << std::endl;
+  std::cout << "\t-maxdepth 10000: Maximum depth of the search tree of each subproblem (barebones only). It is the size of the stack of decisions allocated for each block. The nodes at this depth are pruned, and the search is then not exhaustive (default: 10000)." << std::endl;
   std::cout << "Benchmarking options (should normally not be used):" << std::endl;
   std::cout << "\t-disable_simplify: Disable the simplification step." << std::endl;
   std::cout << "\t-globalmem: Store all data abstract elements in the global memory and do not try to optimise using shared memory." << std::endl;

@@ -127,14 +127,12 @@ struct BlockData {
   int snapshot_next_unassigned_var;
 
   /** The decision taken when exploring the tree (component `BLOCK`).
-   * Its capacity is the maximum depth of the search tree of a subproblem (option `-maxdepth`), so the memory of a block does not grow during the search. */
+   * Its capacity is the maximum depth of the search tree of a subproblem (option `-maxdepth`), so the memory of a block does not grow during the search.
+   * The nodes at the maximum depth are pruned, and the search is then not exhaustive. */
   bt::vector<LightBranch<Itv>, bt::pool_allocator> decisions;
 
   /** Current depth of the search tree. */
   int depth;
-
-  /** `true` if the search tree is deeper than `-maxdepth`: the block stopped and the search is not exhaustive. */
-  bool depth_overflow;
 
   /** A timer used for computing time statistics. */
   cuda::std::chrono::system_clock::time_point timer;
@@ -153,7 +151,6 @@ struct BlockData {
    , current_strategy(0)
    , next_unassigned_var(0)
    , depth(0)
-   , depth_overflow(false)
   {}
 
   /** Allocate the data of the block, component by component, in the order of `MemComponent`.
@@ -863,33 +860,34 @@ __global__ void gpu_barebones_solve(UnifiedData* unified_data, GridData* grid_da
             }
           }
           __syncthreads();
-          /** The stack of decisions is full (its capacity is `-maxdepth`): the block stops and the search is not exhaustive. */
+          /** The stack of decisions is full (its capacity is `-maxdepth`): we prune the current node by backtracking, and the search is not exhaustive. */
           if(static_cast<size_t>(block_data.depth) == block_data.decisions.size()) {
             if(threadIdx.x == 0) {
-              block_data.depth_overflow = true;
-              block_data.stats.exhaustive = false;
-              stop = true;
-              if(config.verbose_solving >= 1) {
-                printf("%% WARNING: block %d stops because the search tree is deeper than -maxdepth %" PRIu64 ", search is not exhaustive\n", blockIdx.x, static_cast<uint64_t>(config.max_depth));
+              is_leaf_node = true;
+              // We only warn the first time the search of this block becomes non-exhaustive.
+              if(block_data.stats.exhaustive && config.verbose_solving >= 1) {
+                printf("%% WARNING: block %d prunes the nodes at depth -maxdepth %" PRIu64 ", search is not exhaustive\n", blockIdx.x, static_cast<uint64_t>(config.max_depth));
               }
+              block_data.stats.exhaustive = false;
             }
             __syncthreads();
-            break;
           }
-          block_data.split(has_changed, grid_data->search_strategies);
-          __syncthreads();
-          // Split was not able to split a domain. It means that the search strategy is not complete due to unsplittable infinite domains.
-          // We trigger backtracking, and set exhaustive to `false`.
-          if(block_data.decisions[block_data.depth - 1].var == -1) {
-            is_leaf_node = true;
-            block_data.stats.exhaustive = false;
-            if(threadIdx.x == 0 && config.verbose_solving >= 1) { printf("%% WARNING: infinite element detected during branching, search is not exhaustive\n");}
-          }
-          else if(threadIdx.x == 0) {
-            // Apply the decision.
-            // printf("split on %d (", block_data.decisions[block_data.depth-1].var); block_data.store->project(block_data.decisions[block_data.depth-1].var).print(); printf(")\n");
-            block_data.store->embed(block_data.decisions[block_data.depth-1].var, block_data.decisions[block_data.depth-1].next());
-            // printf("left decision: %d [", block_data.decisions[block_data.depth - 1].var); block_data.decisions[block_data.depth - 1].current().print(); printf("]\n");
+          else {
+            block_data.split(has_changed, grid_data->search_strategies);
+            __syncthreads();
+            // Split was not able to split a domain. It means that the search strategy is not complete due to unsplittable infinite domains.
+            // We trigger backtracking, and set exhaustive to `false`.
+            if(block_data.decisions[block_data.depth - 1].var == -1) {
+              is_leaf_node = true;
+              block_data.stats.exhaustive = false;
+              if(threadIdx.x == 0 && config.verbose_solving >= 1) { printf("%% WARNING: infinite element detected during branching, search is not exhaustive\n");}
+            }
+            else if(threadIdx.x == 0) {
+              // Apply the decision.
+              // printf("split on %d (", block_data.decisions[block_data.depth-1].var); block_data.store->project(block_data.decisions[block_data.depth-1].var).print(); printf(")\n");
+              block_data.store->embed(block_data.decisions[block_data.depth-1].var, block_data.decisions[block_data.depth-1].next());
+              // printf("left decision: %d [", block_data.decisions[block_data.depth - 1].var); block_data.decisions[block_data.depth - 1].current().print(); printf("]\n");
+            }
           }
         }
 
@@ -950,7 +948,7 @@ __global__ void gpu_barebones_solve(UnifiedData* unified_data, GridData* grid_da
       }
       /** If we didn't stop solving because of an external interruption, we increase the number of subproblems solved. */
       if(threadIdx.x == 0 && block_data.stats.nodes < config.stop_after_n_nodes
-        && !unified_data->stop.test() && !block_data.depth_overflow)
+        && !unified_data->stop.test())
       {
         block_data.stats.eps_solved_subproblems += 1;
       }
@@ -972,7 +970,7 @@ __global__ void gpu_barebones_solve(UnifiedData* unified_data, GridData* grid_da
   }
   if(threadIdx.x == 0)
   {
-    if(block_data.stats.nodes < config.stop_after_n_nodes && !unified_data->stop.test() && !block_data.depth_overflow) {
+    if(block_data.stats.nodes < config.stop_after_n_nodes && !unified_data->stop.test()) {
       block_data.stats.num_blocks_done = 1;
     }
     block_data.stats.timers.update_timer(Timer::FIRST_BLOCK_IDLE, block_data.start_time);
