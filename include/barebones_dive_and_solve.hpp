@@ -478,6 +478,7 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
   auto unified_data = bt::make_unique<UnifiedData, ConcurrentAllocator>(cp, mem_config);
   auto grid_data = bt::make_unique<bt::unique_ptr<GridData, bt::global_allocator>, ConcurrentAllocator>();
   initialize_global_data<<<1,1>>>(unified_data.get(), grid_data.get());
+  check_kernel_launch("initialize_global_data");
   CUDAEX(cudaDeviceSynchronize());
   /** We wait that either the solving is interrupted, or that all threads have finished. */
   /** Block the signal CTRL-C to notify the threads if we must exit. */
@@ -487,11 +488,13 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
       CUDA_THREADS_PER_BLOCK,
       mem_config.shared_bytes>>>
     (unified_data.get(), grid_data->get());
+  check_kernel_launch("gpu_barebones_solve");
   auto now = std::chrono::steady_clock::now();
   int64_t time_to_kernel_start = std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count();
   bool interrupted = wait_solving_ends(unified_data->stop, unified_data->root, start);
   CUDAEX(cudaDeviceSynchronize());
   reduce_blocks<<<1,1>>>(unified_data.get(), grid_data->get());
+  check_kernel_launch("reduce_blocks");
   CUDAEX(cudaDeviceSynchronize());
   auto& uroot = unified_data->root;
   if(uroot.stats.solutions > 0) {
@@ -512,6 +515,7 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
     unified_data->root.stats.print_mzn_end_stats();
   }
   deallocate_global_data<<<1,1>>>(grid_data.get());
+  check_kernel_launch("deallocate_global_data");
   CUDAEX(cudaDeviceSynchronize());
 }
 

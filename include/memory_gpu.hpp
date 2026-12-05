@@ -122,6 +122,20 @@ struct MemoryConfig {
   }
 };
 
+/** Exit with an error message if the last kernel could not be launched.
+ * A kernel launch does not return an error: it must be retrieved with `cudaGetLastError()`, and `cudaDeviceSynchronize()` does not report a kernel that was never launched.
+ * Must be called right after each kernel launch. */
+inline void check_kernel_launch(const char* kernel_name) {
+  cudaError_t err = cudaGetLastError();
+  if(err != cudaSuccess) {
+    printf("%% ERROR: The CUDA kernel `%s` could not be launched: %s.\n", kernel_name, cudaGetErrorString(err));
+    if(err == cudaErrorLaunchOutOfResources || err == cudaErrorMemoryAllocation) {
+      printf("%% The GPU might not have enough free memory, for instance because it is used by another process.\n");
+    }
+    exit(EXIT_FAILURE);
+  }
+}
+
 template <class T>
 __global__ void gpu_sizeof_kernel(size_t* size) {
   *size = sizeof(T);
@@ -131,6 +145,7 @@ template <class T>
 size_t gpu_sizeof() {
   auto s = bt::make_unique<size_t, bt::managed_allocator>();
   gpu_sizeof_kernel<T><<<1, 1>>>(s.get());
+  check_kernel_launch("gpu_sizeof_kernel");
   CUDAEX(cudaDeviceSynchronize());
   return *s;
 }
