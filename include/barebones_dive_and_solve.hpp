@@ -609,9 +609,9 @@ void configure_blocks(CP<Itv>& cp, int max_blocks, MemoryConfig& mem_config, con
   auto& config = cp.config;
   mem_config.set_all_global();
   /** The largest number of blocks whose memory fits in `free_mem`, when everything is in global memory (worst case).
-   * The arena of `n` blocks holds `align16(grid_fixed_bytes + n * block_data_sizeof) + n * bytes_per_block_in_global_mem()` bytes (see `MemoryConfig::arena_bytes_for`). */
+   * The arena of `n` blocks holds `align16(grid_fixed_bytes + n * bytes_per_block_in_global_mem())` bytes (see `MemoryConfig::arena_bytes_for`). */
   const size_t fixed_bytes = mem_config.grid_fixed_bytes + 15;
-  const size_t per_block_bytes = mem_config.block_data_sizeof + mem_config.bytes_per_block_in_global_mem();
+  const size_t per_block_bytes = mem_config.bytes_per_block_in_global_mem();
   auto fitting_blocks = [&](size_t free_mem) {
     return free_mem > fixed_bytes ? (free_mem - fixed_bytes) / per_block_bytes : size_t{0};
   };
