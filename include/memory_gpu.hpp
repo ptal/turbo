@@ -47,7 +47,7 @@ inline constexpr MemComponent shared_priority[] = {STORE, PROP, FIXPOINT};
 
 /** The shared memory must be configured by hand before the kernel is launched.
  * This class records, for each component of a block, its size and whether it is stored in shared or global memory, and creates the memory pools accordingly.
- * The global memory of all blocks is allocated from the host in a single array (the "arena").
+ * The global memory is allocated from the host in a single array (the "arena"): it starts with the data shared by all blocks (the "grid" region, see `GridData`), followed by the global memory of each block.
  */
 struct MemoryConfig {
   /** `true` while the probe is running: the sizes in `bytes` are being measured. */
@@ -62,17 +62,31 @@ struct MemoryConfig {
   /** `true` if the component is stored in shared memory, `false` if it is stored in global memory. */
   bool in_shared[NUM_COMPONENTS];
 
-  /** The global memory of all blocks: block `i` owns the bytes `[arena + i * global_bytes(), arena + (i+1) * global_bytes())`.
-   * During the probe, there is a single block owning the whole arena. */
+  /** The grid region holds the search strategies and the array of `BlockData`, allocated in this order (see `GridData`).
+   * It is measured by the probe: `grid_fixed_bytes` does not depend on the number of blocks, and each block adds `block_data_bytes` (the size of `BlockData`).
+   * Because the array of `BlockData` is allocated last, the grid region of `n` blocks uses exactly `grid_fixed_bytes + n * block_data_bytes` bytes. */
+  size_t grid_fixed_bytes;
+  size_t block_data_bytes;
+
+  /** The number of blocks having their memory in the arena (one during the probe). */
+  size_t num_blocks;
+
+  /** The global memory: the grid region, then block `i` owns the bytes `[arena + grid_bytes() + i * global_bytes(), arena + grid_bytes() + (i+1) * global_bytes())`.
+   * During the probe, the grid region and the single block extend to the end of the arena. */
   unsigned char* arena;
   size_t arena_bytes;
 
-  MemoryConfig(): probing(false), bytes{}, in_shared{}, arena(nullptr), arena_bytes(0) {}
+  MemoryConfig(): probing(false), bytes{}, in_shared{}, grid_fixed_bytes(0), block_data_bytes(0), num_blocks(0), arena(nullptr), arena_bytes(0) {}
   MemoryConfig(const MemoryConfig&) = default;
   MemoryConfig& operator=(const MemoryConfig&) = default;
 
   CUDA static size_t align16(size_t n) {
     return (n + 15) / 16 * 16;
+  }
+
+  /** The size of the grid region, rounded up to 16 bytes so the memory of the blocks starts at the same alignment as in the probe. */
+  CUDA size_t grid_bytes() const {
+    return align16(grid_fixed_bytes + num_blocks * block_data_bytes);
   }
 
   /** The number of bytes of dynamic shared memory required by a block. */
@@ -113,10 +127,24 @@ struct MemoryConfig {
     }
     else if(probing) {
       assert(blockIdx.x == 0);
-      return bt::pool_allocator(arena + o, arena_bytes - o);
+      return bt::pool_allocator(arena + grid_bytes() + o, arena_bytes - grid_bytes() - o);
     }
     else {
-      return bt::pool_allocator(arena + blockIdx.x * global_bytes() + o, bytes[c]);
+      return bt::pool_allocator(arena + grid_bytes() + blockIdx.x * global_bytes() + o, bytes[c]);
+    }
+  }
+
+  /** Create the memory pool of the grid region, at the beginning of the arena.
+   * During the probe, it extends to the end of the arena. */
+  __device__ bt::pool_allocator make_grid_pool() const {
+    return bt::pool_allocator(arena, probing ? arena_bytes : grid_bytes());
+  }
+
+  /** During the probe, measure the grid region once the search strategies and the array of `BlockData` (of a single block) are allocated. */
+  __device__ void record_grid(const bt::pool_allocator& pool, size_t block_data_size) {
+    if(probing) {
+      block_data_bytes = block_data_size;
+      grid_fixed_bytes = pool.used() - block_data_size;
     }
   }
 
@@ -154,23 +182,32 @@ struct MemoryConfig {
     }
     arena = static_cast<unsigned char*>(mem);
     probing = true;
+    num_blocks = 1;
+    grid_fixed_bytes = 0;
+    block_data_bytes = 0;
     for(int c = 0; c < NUM_COMPONENTS; ++c) {
       bytes[c] = 0;
       in_shared[c] = false;
     }
   }
 
-  /** Allocate the global memory of `num_blocks` blocks.
+  /** The global memory required by `n` blocks, including the grid region. */
+  size_t arena_bytes_for(size_t n) const {
+    return align16(grid_fixed_bytes + n * block_data_bytes) + n * global_bytes();
+  }
+
+  /** Allocate the global memory of `n` blocks.
    * \return `false` if the allocation failed (e.g., not enough free memory). */
-  bool allocate_arena(size_t num_blocks) {
+  bool allocate_arena(size_t n) {
     void* mem = nullptr;
-    size_t n = num_blocks * global_bytes();
-    if(cudaMalloc(&mem, n) != cudaSuccess) {
+    size_t bytes_needed = arena_bytes_for(n);
+    if(cudaMalloc(&mem, bytes_needed) != cudaSuccess) {
       cudaGetLastError(); // Reset the error.
       return false;
     }
     arena = static_cast<unsigned char*>(mem);
-    arena_bytes = n;
+    arena_bytes = bytes_needed;
+    num_blocks = n;
     probing = false;
     return true;
   }
@@ -252,6 +289,7 @@ struct MemoryConfig {
     }
     stats.print_stat("memory_configuration", configuration.empty() ? "global" : configuration.c_str());
     stats.print_memory_statistics(config.verbose_solving, "shared_mem", shared_bytes());
+    stats.print_memory_statistics(config.verbose_solving, "grid_mem", grid_bytes());
     for(int c = 0; c < NUM_COMPONENTS; ++c) {
       std::string key = std::string(component_name(c)) + "_mem";
       stats.print_memory_statistics(config.verbose_solving, key.c_str(), bytes[c]);

@@ -10,9 +10,6 @@
 #include <thread>
 #include <chrono>
 
-/** Allowance for the bookkeeping of each allocation by `malloc` in device code (the internals of the device heap are not documented). */
-#define DEVICE_MALLOC_OVERHEAD 128
-
 namespace bt = ::battery;
 
 /**
@@ -79,7 +76,8 @@ struct UnifiedData {
 struct GridData;
 using IStore = VStore<Itv, bt::pool_allocator>;
 using IProp = PIR<IStore, bt::pool_allocator>;
-using strategies_type = bt::vector<StrategyType<bt::global_allocator>, bt::global_allocator>;
+using strategy_type = StrategyType<bt::pool_allocator>;
+using strategies_type = bt::vector<strategy_type, bt::pool_allocator>;
 
 /** Data private to a single block. */
 struct BlockData {
@@ -250,7 +248,7 @@ struct BlockData {
    * \param has_changed is a Boolean in shared memory.
    * \param idx is a decreasing integer in shared memory.
    */
-  __device__ INLINE void input_order_split(bool& has_changed, UB<int>& idx, const StrategyType<bt::global_allocator>& strategy)
+  __device__ INLINE void input_order_split(bool& has_changed, UB<int>& idx, const strategy_type& strategy)
   {
     bool split_in_store = strategy.vars.empty();
     int n = split_in_store ? store->vars() : strategy.vars.size();
@@ -290,7 +288,7 @@ struct BlockData {
    * */
   template <class F>
   __device__ INLINE void lattice_smallest_split(bool& has_changed, UB<int>& idx,
-    const StrategyType<bt::global_allocator>& strategy, F f)
+    const strategy_type& strategy, F f)
   {
     using T = decltype(f(Itv{}));
     __shared__ T value;
@@ -413,10 +411,15 @@ struct BlockData {
   }
 };
 
-/** Data shared among all blocks. */
+/** Data shared among all blocks.
+ * The search strategies and the array of blocks are allocated in the grid region of the arena (see `MemoryConfig`), in this order: since the array of blocks comes last, the memory of the grid region grows by exactly `sizeof(BlockData)` per block.
+ */
 struct GridData {
+  /** The search strategy is immutable and shared among the blocks. */
+  strategies_type search_strategies;
+
   /** The private data of each block. */
-  bt::vector<BlockData, bt::global_allocator> blocks;
+  bt::vector<BlockData, bt::pool_allocator> blocks;
 
   /** We generate the subproblems lazily.
    * Suppose we generate `2^3` subproblems, we represent the first subproblem as `000`, the second as `001`, the third as `010`, and so on.
@@ -441,28 +444,24 @@ struct GridData {
   /** A specific strategy is used for the subproblem decomposition during the diving phase. */
   bool has_eps_strategy;
 
-  /** The search strategy is immutable and shared among the blocks. */
-  strategies_type search_strategies;
-
   /** The objective variable to minimize.
    * Maximization problem are transformed into minimization problems by negating the objective variable.
    * Equal to -1 if the problem is a satisfaction problem.
    */
   AVar obj_var;
 
-  __device__ GridData(const GridCP& root)
-   : blocks(root.stats.num_blocks)
+  __device__ GridData(const GridCP& root, const bt::pool_allocator& grid_pool)
+   : search_strategies(root.strategies, grid_pool)
+   , blocks(root.stats.num_blocks, grid_pool)
    , next_subproblem(root.stats.num_blocks)
    , print_lock(1)
    , has_eps_strategy(root.config.eps_var_order != "default")
-   , search_strategies(root.strategies)
    , obj_var(root.minimize_obj_var)
   {}
 };
 
 int max_num_blocks(const CP<Itv>&, const cudaDeviceProp&);
 void configure_stack(const CP<Itv>&, const cudaDeviceProp&);
-void configure_heap(const CP<Itv>&, int max_blocks);
 void configure_blocks(CP<Itv>&, int max_blocks, MemoryConfig&, const cudaDeviceProp&);
 __global__ void initialize_global_data(UnifiedData*, bt::unique_ptr<GridData, bt::global_allocator>*);
 __global__ void gpu_barebones_solve(UnifiedData*, GridData*);
@@ -490,10 +489,15 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
   cudaDeviceProp deviceProp;
   CUDAEX(cudaGetDeviceProperties(&deviceProp, 0));
 
-  /** I. The stack and the heap must be configured before any kernel calling `malloc` is launched. */
+  /** I. Number of blocks and stack.
+   * The device heap (used by `malloc` in kernels) only holds objects of fixed size: `GridData`, the timers of each block and the control blocks of the memory pools, under 1KB per block.
+   * The default heap of 8MB is thus enough for thousands of blocks, more than can be resident on current GPUs (at most 8 blocks of 256 threads per SM).
+   */
   int max_blocks = max_num_blocks(cp, deviceProp);
   configure_stack(cp, deviceProp);
-  configure_heap(cp, max_blocks);
+  size_t heap_bytes;
+  CUDAEX(cudaDeviceGetLimit(&heap_bytes, cudaLimitMallocHeapSize));
+  cp.stats.print_memory_statistics(cp.config.verbose_solving, "heap_memory", heap_bytes);
 
   /** II. The probe: we run the solver on a single block until the root node is propagated, to measure the memory used by each component of a block (see `MemoryConfig`). */
   int subproblems_power = cp.config.subproblems_power;
@@ -598,30 +602,6 @@ void configure_stack(const CP<Itv>& cp, const cudaDeviceProp& deviceProp) {
   }
 }
 
-/** The heap of `malloc` in device code only holds `GridData`, the array of `BlockData`, the statistics of each block and the control blocks of the memory pools.
- * The data of the blocks are allocated in an arena allocated from the host (see `MemoryConfig`).
- * The size of the heap must be set before any kernel calling `malloc` is launched, hence before the probe: it cannot be measured.
- */
-void configure_heap(const CP<Itv>& cp, int max_blocks) {
-  // `GridData`, `GridData::blocks`, `GridData::search_strategies` and the variables of each strategy.
-  size_t num_allocations = 3 + cp.strategies.size();
-  size_t strategies_bytes = cp.strategies.size() * gpu_sizeof<StrategyType<bt::global_allocator>>();
-  for(int i = 0; i < cp.strategies.size(); ++i) {
-    strategies_bytes += cp.strategies[i].vars.size() * sizeof(AVar);
-  }
-  // `BlockData`, its timers and the control blocks of its memory pools.
-  size_t block_bytes = gpu_sizeof<BlockData>()
-    + static_cast<size_t>(Timer::NUM_TIMERS) * sizeof(int64_t)
-    + NUM_COMPONENTS * bt::pool_allocator::control_block_bytes;
-  num_allocations += max_blocks * (1 + NUM_COMPONENTS);
-  size_t heap_bytes = gpu_sizeof<GridData>() + strategies_bytes + max_blocks * block_bytes + num_allocations * DEVICE_MALLOC_OVERHEAD;
-  size_t default_heap_bytes;
-  CUDAEX(cudaDeviceGetLimit(&default_heap_bytes, cudaLimitMallocHeapSize));
-  heap_bytes = std::max(heap_bytes, default_heap_bytes);
-  CUDAEX(cudaDeviceSetLimit(cudaLimitMallocHeapSize, heap_bytes));
-  cp.stats.print_memory_statistics(cp.config.verbose_solving, "heap_memory", heap_bytes);
-}
-
 /** After the probe, we know how much memory a block needs.
  * 1) The number of blocks is limited by the free global memory (memory already used on the GPU, e.g., by other processes, is not available).
  * 2) Place the components of a block in shared memory when possible.
@@ -631,13 +611,19 @@ void configure_heap(const CP<Itv>& cp, int max_blocks) {
 void configure_blocks(CP<Itv>& cp, int max_blocks, MemoryConfig& mem_config, const cudaDeviceProp& deviceProp) {
   auto& config = cp.config;
   mem_config.set_all_global();
-  size_t worst_block_bytes = mem_config.global_bytes();
+  /** The largest number of blocks whose memory fits in `free_mem`, when everything is in global memory (worst case).
+   * The arena of `n` blocks holds `align16(grid_fixed_bytes + n * block_data_bytes) + n * global_bytes()` bytes (see `MemoryConfig::arena_bytes_for`). */
+  const size_t fixed_bytes = mem_config.grid_fixed_bytes + 15;
+  const size_t per_block_bytes = mem_config.block_data_bytes + mem_config.global_bytes();
+  auto fitting_blocks = [&](size_t free_mem) {
+    return free_mem > fixed_bytes ? (free_mem - fixed_bytes) / per_block_bytes : size_t{0};
+  };
   size_t free_mem, total_mem;
   CUDAEX(cudaMemGetInfo(&free_mem, &total_mem));
-  size_t num_blocks = std::min(static_cast<size_t>(max_blocks), free_mem / worst_block_bytes);
+  size_t num_blocks = std::min(static_cast<size_t>(max_blocks), fitting_blocks(free_mem));
   while(true) {
     if(num_blocks == 0) {
-      printf("%% ERROR: Not enough free GPU memory to run a single block (%zu bytes needed, %zu bytes free).\n", worst_block_bytes, free_mem);
+      printf("%% ERROR: Not enough free GPU memory to run a single block (%zu bytes needed, %zu bytes free).\n", fixed_bytes + per_block_bytes, free_mem);
       exit(EXIT_FAILURE);
     }
     mem_config.set_all_global();
@@ -650,7 +636,7 @@ void configure_blocks(CP<Itv>& cp, int max_blocks, MemoryConfig& mem_config, con
     }
     // The free memory is only an estimate, and other processes can allocate memory in the meantime: we retry with fewer blocks.
     CUDAEX(cudaMemGetInfo(&free_mem, &total_mem));
-    num_blocks = std::min(num_blocks - std::max(size_t{1}, num_blocks / 10), free_mem / worst_block_bytes);
+    num_blocks = std::min(num_blocks - std::max(size_t{1}, num_blocks / 10), fitting_blocks(free_mem));
   }
   cp.stats.num_blocks = static_cast<int>(num_blocks);
   if(config.verbose_solving >= 1 && cp.stats.num_blocks < max_blocks) {
@@ -677,7 +663,15 @@ __global__ void initialize_global_data(
   UnifiedData* unified_data,
   bt::unique_ptr<GridData, bt::global_allocator>* grid_data_ptr)
 {
-  *grid_data_ptr = bt::make_unique<GridData, bt::global_allocator>(unified_data->root);
+  MemoryConfig& mem_config = unified_data->mem_config;
+  bt::pool_allocator grid_pool = mem_config.make_grid_pool();
+  *grid_data_ptr = bt::make_unique<GridData, bt::global_allocator>(unified_data->root, grid_pool);
+  mem_config.record_grid(grid_pool, sizeof(BlockData));
+  /** We check that the grid data uses the memory measured by the probe. */
+  if(unified_data->root.config.verbose_solving >= 1 && !mem_config.probing) {
+    printf("%% the grid data uses %" PRIu64 " bytes of the %" PRIu64 " bytes of the grid region\n",
+      static_cast<uint64_t>(grid_pool.used()), static_cast<uint64_t>(mem_config.grid_bytes()));
+  }
 }
 
 #define TIMEPOINT(KIND) \
