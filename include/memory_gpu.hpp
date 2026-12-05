@@ -71,7 +71,7 @@ struct MemoryConfig {
   /** The number of blocks having their memory in the arena (one during the probe). */
   size_t num_blocks;
 
-  /** The global memory: the grid region, then block `i` owns the bytes `[arena + grid_bytes() + i * global_bytes(), arena + grid_bytes() + (i+1) * global_bytes())`.
+  /** The global memory: the grid region, then block `i` owns the bytes `[arena + grid_bytes() + i * bytes_per_block_in_global_mem(), arena + grid_bytes() + (i+1) * bytes_per_block_in_global_mem())`.
    * During the probe, the grid region and the single block extend to the end of the arena. */
   unsigned char* arena;
   size_t arena_bytes;
@@ -99,7 +99,7 @@ struct MemoryConfig {
   }
 
   /** The number of bytes of global memory required by a block. */
-  CUDA size_t global_bytes() const {
+  CUDA size_t bytes_per_block_in_global_mem() const {
     size_t s = 0;
     for(int c = 0; c < NUM_COMPONENTS; ++c) {
       s += in_shared[c] ? 0 : bytes[c];
@@ -130,7 +130,7 @@ struct MemoryConfig {
       return bt::pool_allocator(arena + grid_bytes() + o, arena_bytes - grid_bytes() - o);
     }
     else {
-      return bt::pool_allocator(arena + grid_bytes() + blockIdx.x * global_bytes() + o, bytes[c]);
+      return bt::pool_allocator(arena + grid_bytes() + blockIdx.x * bytes_per_block_in_global_mem() + o, bytes[c]);
     }
   }
 
@@ -193,7 +193,7 @@ struct MemoryConfig {
 
   /** The global memory required by `n` blocks, including the grid region. */
   size_t arena_bytes_for(size_t n) const {
-    return align16(grid_fixed_bytes + n * block_data_sizeof) + n * global_bytes();
+    return align16(grid_fixed_bytes + n * block_data_sizeof) + n * bytes_per_block_in_global_mem();
   }
 
   /** Allocate the global memory of `n` blocks.
