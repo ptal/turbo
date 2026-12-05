@@ -12,6 +12,31 @@ namespace bt = ::battery;
 
 #ifdef __CUDACC__
 
+/** Exit when the solver cannot run because of a lack of memory or resources on the GPU.
+ * Nothing was found or proven, so we print the status `=====UNKNOWN=====` and exit with code 0: MiniZinc and the benchmarking tools then report the run as unknown.
+ * (With a non-zero exit code, they report an error, even if the status is printed.)
+ * The reason must be printed before calling this function. */
+[[noreturn]] inline void exit_unknown() {
+  printf("=====UNKNOWN=====\n");
+  exit(EXIT_SUCCESS);
+}
+
+/** Exit with an error message if a CUDA call failed.
+ * A lack of memory or resources ends the solver with the status unknown (see `exit_unknown`), any other error with a non-zero exit code.
+ * We use it instead of `CUDAEX`, because a lack of memory can occur in any call (for instance, when a kernel is first loaded on the GPU). */
+inline void check_cuda_error(cudaError_t err, const char* call, const char* file, int line) {
+  if(err != cudaSuccess) {
+    printf("%% ERROR: %s:%d: `%s` failed: %s.\n", file, line, call, cudaGetErrorString(err));
+    if(err == cudaErrorMemoryAllocation || err == cudaErrorLaunchOutOfResources) {
+      printf("%% The GPU might not have enough free memory, for instance because it is used by another process.\n");
+      exit_unknown();
+    }
+    exit(EXIT_FAILURE);
+  }
+}
+
+#define CUDA_CHECK(call) check_cuda_error((call), #call, __FILE__, __LINE__)
+
 /** The memory of a block is divided into components, each one allocated in its own memory pool.
  * The size of each component is measured: we run the solver on a single block until the root node is propagated (the "probe"), and read how much memory each pool used.
  * The components are listed in the order they are allocated, because during the probe they are laid out one after the other in this order.
@@ -167,13 +192,16 @@ struct MemoryConfig {
    */
   void allocate_probe_arena() {
     size_t free_mem, total_mem;
-    CUDAEX(cudaMemGetInfo(&free_mem, &total_mem));
+    CUDA_CHECK(cudaMemGetInfo(&free_mem, &total_mem));
     int concurrent_managed = 0;
-    CUDAEX(cudaDeviceGetAttribute(&concurrent_managed, cudaDevAttrConcurrentManagedAccess, 0));
+    CUDA_CHECK(cudaDeviceGetAttribute(&concurrent_managed, cudaDevAttrConcurrentManagedAccess, 0));
     void* mem = nullptr;
     if(concurrent_managed) {
       arena_bytes = free_mem;
-      CUDAEX(cudaMallocManaged(&mem, arena_bytes));
+      if(cudaMallocManaged(&mem, arena_bytes) != cudaSuccess) {
+        printf("%% ERROR: Could not allocate the memory to measure the memory footprint of a block.\n");
+        exit_unknown();
+      }
     }
     else {
       arena_bytes = free_mem / 2;
@@ -182,7 +210,7 @@ struct MemoryConfig {
         arena_bytes /= 2;
         if(arena_bytes == 0) {
           printf("%% ERROR: Could not allocate the memory to measure the memory footprint of a block.\n");
-          exit(EXIT_FAILURE);
+          exit_unknown();
         }
       }
     }
@@ -221,7 +249,7 @@ struct MemoryConfig {
 
   void free_arena() {
     if(arena != nullptr) {
-      CUDAEX(cudaFree(arena));
+      CUDA_CHECK(cudaFree(arena));
     }
     arena = nullptr;
     arena_bytes = 0;
@@ -240,16 +268,16 @@ struct MemoryConfig {
   void place_in_shared(const void* kernel, int verbose, int blocks_per_sm, int threads_per_block) {
     set_all_global();
     cudaFuncAttributes attr;
-    CUDAEX(cudaFuncGetAttributes(&attr, kernel));
+    CUDA_CHECK(cudaFuncGetAttributes(&attr, kernel));
     int optin_per_block = 0;
-    CUDAEX(cudaDeviceGetAttribute(&optin_per_block, cudaDevAttrMaxSharedMemoryPerBlockOptin, 0));
+    CUDA_CHECK(cudaDeviceGetAttribute(&optin_per_block, cudaDevAttrMaxSharedMemoryPerBlockOptin, 0));
     int reserved_per_block = 0;
-    CUDAEX(cudaDeviceGetAttribute(&reserved_per_block, cudaDevAttrReservedSharedMemoryPerBlock, 0));
+    CUDA_CHECK(cudaDeviceGetAttribute(&reserved_per_block, cudaDevAttrReservedSharedMemoryPerBlock, 0));
     size_t max_dynamic_per_block = static_cast<size_t>(optin_per_block) - attr.sharedSizeBytes;
     // Lift the default limit (48KB) on dynamic shared memory, so it does not cap the available memory computed below.
-    CUDAEX(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, max_dynamic_per_block));
+    CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, max_dynamic_per_block));
     size_t available = 0;
-    CUDAEX(cudaOccupancyAvailableDynamicSMemPerBlock(&available, kernel, blocks_per_sm, threads_per_block));
+    CUDA_CHECK(cudaOccupancyAvailableDynamicSMemPerBlock(&available, kernel, blocks_per_sm, threads_per_block));
     available = std::min(available, max_dynamic_per_block);
     if(verbose >= 1) {
       printf("%% shared memory per block: available=%zu, optin=%d, reserved=%d, static=%zu (blocks_per_sm=%d)\n",
@@ -272,9 +300,9 @@ struct MemoryConfig {
     }
     /** Normally, the occupancy is guaranteed by `cudaOccupancyAvailableDynamicSMemPerBlock`, but we double-check, and move components back to global memory if needed. */
     while(true) {
-      CUDAEX(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes()));
+      CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes()));
       int resident_blocks = 0;
-      CUDAEX(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident_blocks, kernel, threads_per_block, shared_bytes()));
+      CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident_blocks, kernel, threads_per_block, shared_bytes()));
       if(resident_blocks >= blocks_per_sm || num_placed == 0) {
         break;
       }
@@ -307,6 +335,7 @@ struct MemoryConfig {
 
 /** Exit with an error message if the last kernel could not be launched.
  * A kernel launch does not return an error: it must be retrieved with `cudaGetLastError()`, and `cudaDeviceSynchronize()` does not report a kernel that was never launched.
+ * If the kernel could not be launched by lack of memory or resources, the status is unknown (see `exit_unknown`), otherwise it is an error.
  * Must be called right after each kernel launch. */
 inline void check_kernel_launch(const char* kernel_name) {
   cudaError_t err = cudaGetLastError();
@@ -314,6 +343,7 @@ inline void check_kernel_launch(const char* kernel_name) {
     printf("%% ERROR: The CUDA kernel `%s` could not be launched: %s.\n", kernel_name, cudaGetErrorString(err));
     if(err == cudaErrorLaunchOutOfResources || err == cudaErrorMemoryAllocation) {
       printf("%% The GPU might not have enough free memory, for instance because it is used by another process.\n");
+      exit_unknown();
     }
     exit(EXIT_FAILURE);
   }
@@ -329,14 +359,14 @@ size_t gpu_sizeof() {
   auto s = bt::make_unique<size_t, bt::managed_allocator>();
   gpu_sizeof_kernel<T><<<1, 1>>>(s.get());
   check_kernel_launch("gpu_sizeof_kernel");
-  CUDAEX(cudaDeviceSynchronize());
+  CUDA_CHECK(cudaDeviceSynchronize());
   return *s;
 }
 
 void check_support_managed_memory() {
   int attr = 0;
   int dev = 0;
-  CUDAEX(cudaDeviceGetAttribute(&attr, cudaDevAttrManagedMemory, dev));
+  CUDA_CHECK(cudaDeviceGetAttribute(&attr, cudaDevAttrManagedMemory, dev));
   if (!attr) {
     std::cerr << "The GPU does not support managed memory." << std::endl;
     exit(EXIT_FAILURE);
@@ -346,7 +376,7 @@ void check_support_managed_memory() {
 void check_support_concurrent_managed_memory() {
   int attr = 0;
   int dev = 0;
-  CUDAEX(cudaDeviceGetAttribute(&attr, cudaDevAttrConcurrentManagedAccess, dev));
+  CUDA_CHECK(cudaDeviceGetAttribute(&attr, cudaDevAttrConcurrentManagedAccess, dev));
   if (!attr) {
 #ifdef NO_CONCURRENT_MANAGED_MEMORY
     printf("%% WARNING: The GPU does not support concurrent access to managed memory, hence we fall back on pinned memory.\n");
@@ -358,9 +388,9 @@ void check_support_concurrent_managed_memory() {
    * See also PR #18.
    */
     unsigned int flags = 0;
-    CUDAEX(cudaGetDeviceFlags(&flags));
+    CUDA_CHECK(cudaGetDeviceFlags(&flags));
     flags |= cudaDeviceMapHost;
-    CUDAEX(cudaSetDeviceFlags(flags));
+    CUDA_CHECK(cudaSetDeviceFlags(flags));
 #else
     printf("%% To run Turbo on this GPU you need to build Turbo with the option NO_CONCURRENT_MANAGED_MEMORY.\n");
     exit(EXIT_FAILURE);
@@ -388,7 +418,7 @@ bool wait_solving_ends(cuda::std::atomic_flag& stop, CP& root, const Timepoint& 
       printf("%% ERROR: CUDA kernel failed due to an illegal memory access. This might be due to a stack overflow because it is too small. Try increasing the stack size with the options -stack. If it does not work, please report it as a bug.\n");
       exit(EXIT_FAILURE);
     }
-    CUDAEX(error);
+    CUDA_CHECK(error);
     return false;
   }
 }

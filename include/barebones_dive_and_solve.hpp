@@ -484,7 +484,7 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
     return;
   }
   cudaDeviceProp deviceProp;
-  CUDAEX(cudaGetDeviceProperties(&deviceProp, 0));
+  CUDA_CHECK(cudaGetDeviceProperties(&deviceProp, 0));
 
   /** I. Number of blocks and stack.
    * The device heap (used by `malloc` in kernels) only holds objects of fixed size: `GridData`, the timers of each block and the control blocks of the memory pools, under 1KB per block.
@@ -493,7 +493,7 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
   int max_blocks = max_num_blocks(cp, deviceProp);
   configure_stack(cp, deviceProp);
   size_t heap_bytes;
-  CUDAEX(cudaDeviceGetLimit(&heap_bytes, cudaLimitMallocHeapSize));
+  CUDA_CHECK(cudaDeviceGetLimit(&heap_bytes, cudaLimitMallocHeapSize));
   cp.stats.print_memory_statistics(cp.config.verbose_solving, "heap_memory", heap_bytes);
 
   /** II. The probe: we run the solver on a single block until the root node is propagated, to measure the memory used by each component of a block (see `MemoryConfig`). */
@@ -507,13 +507,13 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
   auto grid_data = bt::make_unique<bt::unique_ptr<GridData, bt::global_allocator>, ConcurrentAllocator>();
   initialize_global_data<<<1,1>>>(unified_data.get(), grid_data.get());
   check_kernel_launch("initialize_global_data");
-  CUDAEX(cudaDeviceSynchronize());
+  CUDA_CHECK(cudaDeviceSynchronize());
   gpu_barebones_solve<<<1, CUDA_THREADS_PER_BLOCK, 0>>>(unified_data.get(), grid_data->get());
   check_kernel_launch("gpu_barebones_solve");
-  CUDAEX(cudaDeviceSynchronize());
+  CUDA_CHECK(cudaDeviceSynchronize());
   deallocate_global_data<<<1,1>>>(grid_data.get());
   check_kernel_launch("deallocate_global_data");
-  CUDAEX(cudaDeviceSynchronize());
+  CUDA_CHECK(cudaDeviceSynchronize());
   MemoryConfig mem_config = unified_data->mem_config;
   mem_config.free_arena();
 
@@ -531,7 +531,7 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
   /** IV. Solving. */
   initialize_global_data<<<1,1>>>(unified_data.get(), grid_data.get());
   check_kernel_launch("initialize_global_data");
-  CUDAEX(cudaDeviceSynchronize());
+  CUDA_CHECK(cudaDeviceSynchronize());
   /** We wait that either the solving is interrupted, or that all threads have finished. */
   /** Block the signal CTRL-C to notify the threads if we must exit. */
   block_signal_ctrlc();
@@ -544,10 +544,10 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
   auto now = std::chrono::steady_clock::now();
   int64_t time_to_kernel_start = std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count();
   bool interrupted = wait_solving_ends(unified_data->stop, unified_data->root, start);
-  CUDAEX(cudaDeviceSynchronize());
+  CUDA_CHECK(cudaDeviceSynchronize());
   reduce_blocks<<<1,1>>>(unified_data.get(), grid_data->get());
   check_kernel_launch("reduce_blocks");
-  CUDAEX(cudaDeviceSynchronize());
+  CUDA_CHECK(cudaDeviceSynchronize());
   if(uroot.stats.solutions > 0) {
     // We add the time before the kernel starts to the time needed to find the best bound.
     uroot.stats.timers.time_of(Timer::LATEST_BEST_OBJ_FOUND) += time_to_kernel_start;
@@ -567,14 +567,14 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
   }
   deallocate_global_data<<<1,1>>>(grid_data.get());
   check_kernel_launch("deallocate_global_data");
-  CUDAEX(cudaDeviceSynchronize());
+  CUDA_CHECK(cudaDeviceSynchronize());
   unified_data->mem_config.free_arena();
 }
 
 /** The maximum number of blocks is limited by the number of blocks that can be resident on the GPU at the same time, and by the option `-or`. */
 int max_num_blocks(const CP<Itv>& cp, const cudaDeviceProp& deviceProp) {
   int max_block_per_sm;
-  CUDAEX(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&max_block_per_sm, (void*) gpu_barebones_solve, CUDA_THREADS_PER_BLOCK, 0));
+  CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&max_block_per_sm, (void*) gpu_barebones_solve, CUDA_THREADS_PER_BLOCK, 0));
   if(cp.config.verbose_solving) {
     printf("%% max_blocks_per_sm=%d\n", max_block_per_sm);
   }
@@ -592,7 +592,7 @@ int max_num_blocks(const CP<Itv>& cp, const cudaDeviceProp& deviceProp) {
 void configure_stack(const CP<Itv>& cp, const cudaDeviceProp& deviceProp) {
   const auto& config = cp.config;
   if(config.stack_kb != 0) {
-    CUDAEX(cudaDeviceSetLimit(cudaLimitStackSize, config.stack_kb*1000));
+    CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, config.stack_kb*1000));
     // The stack allocated depends on the maximum number of threads per SM, not on the actual number of threads per block.
     size_t total_stack_size = deviceProp.multiProcessorCount * deviceProp.maxThreadsPerMultiProcessor * config.stack_kb * 1000;
     cp.stats.print_memory_statistics(config.verbose_solving, "stack_memory", total_stack_size);
@@ -616,12 +616,12 @@ void configure_blocks(CP<Itv>& cp, int max_blocks, MemoryConfig& mem_config, con
     return free_mem > fixed_bytes ? (free_mem - fixed_bytes) / per_block_bytes : size_t{0};
   };
   size_t free_mem, total_mem;
-  CUDAEX(cudaMemGetInfo(&free_mem, &total_mem));
+  CUDA_CHECK(cudaMemGetInfo(&free_mem, &total_mem));
   size_t num_blocks = std::min(static_cast<size_t>(max_blocks), fitting_blocks(free_mem));
   while(true) {
     if(num_blocks == 0) {
       printf("%% ERROR: Not enough free GPU memory to run a single block (%zu bytes needed, %zu bytes free).\n", fixed_bytes + per_block_bytes, free_mem);
-      exit(EXIT_FAILURE);
+      exit_unknown();
     }
     mem_config.set_all_global();
     if(!config.only_global_memory) {
@@ -632,7 +632,7 @@ void configure_blocks(CP<Itv>& cp, int max_blocks, MemoryConfig& mem_config, con
       break;
     }
     // The free memory is only an estimate, and other processes can allocate memory in the meantime: we retry with fewer blocks.
-    CUDAEX(cudaMemGetInfo(&free_mem, &total_mem));
+    CUDA_CHECK(cudaMemGetInfo(&free_mem, &total_mem));
     num_blocks = std::min(num_blocks - std::max(size_t{1}, num_blocks / 10), fitting_blocks(free_mem));
   }
   cp.stats.num_blocks = static_cast<int>(num_blocks);
