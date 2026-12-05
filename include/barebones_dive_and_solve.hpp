@@ -10,13 +10,6 @@
 #include <thread>
 #include <chrono>
 
-/** The capacity of the stack of decisions of each block, i.e., the maximum depth of the search tree.
- * It is fixed so the memory of a block does not grow during the search.
- * If the search tree is deeper, the block stops and the search is not exhaustive. */
-#ifndef MAX_SEARCH_DEPTH
-  #define MAX_SEARCH_DEPTH 10000
-#endif
-
 /** Allowance for the bookkeeping of each allocation by `malloc` in device code (the internals of the device heap are not documented). */
 #define DEVICE_MALLOC_OVERHEAD 128
 
@@ -136,13 +129,13 @@ struct BlockData {
   int snapshot_next_unassigned_var;
 
   /** The decision taken when exploring the tree (component `BLOCK`).
-   * Its capacity is fixed to `MAX_SEARCH_DEPTH`. */
+   * Its capacity is the maximum depth of the search tree of a subproblem (option `-maxdepth`), so the memory of a block does not grow during the search. */
   bt::vector<LightBranch<Itv>, bt::pool_allocator> decisions;
 
   /** Current depth of the search tree. */
   int depth;
 
-  /** `true` if the search tree is deeper than `MAX_SEARCH_DEPTH`: the block stopped and the search is not exhaustive. */
+  /** `true` if the search tree is deeper than `-maxdepth`: the block stopped and the search is not exhaustive. */
   bool depth_overflow;
 
   /** A timer used for computing time statistics. */
@@ -184,7 +177,7 @@ struct BlockData {
       pools[BLOCK] = mem_config.make_pool(BLOCK, shared_mem);
       root_store = bt::allocate_shared<IStore, bt::pool_allocator>(pools[BLOCK], u_store, pools[BLOCK]);
       best_store = bt::allocate_shared<IStore, bt::pool_allocator>(pools[BLOCK], u_store, pools[BLOCK]);
-      decisions = bt::vector<LightBranch<Itv>, bt::pool_allocator>(MAX_SEARCH_DEPTH, pools[BLOCK]);
+      decisions = bt::vector<LightBranch<Itv>, bt::pool_allocator>(unified_data.root.config.max_depth, pools[BLOCK]);
       mem_config.record(BLOCK, pools[BLOCK]);
       pools[FIXPOINT] = mem_config.make_pool(FIXPOINT, shared_mem);
     }
@@ -876,14 +869,14 @@ __global__ void gpu_barebones_solve(UnifiedData* unified_data, GridData* grid_da
             }
           }
           __syncthreads();
-          /** The stack of decisions is full (its capacity is `MAX_SEARCH_DEPTH`): the block stops and the search is not exhaustive. */
+          /** The stack of decisions is full (its capacity is `-maxdepth`): the block stops and the search is not exhaustive. */
           if(static_cast<size_t>(block_data.depth) == block_data.decisions.size()) {
             if(threadIdx.x == 0) {
               block_data.depth_overflow = true;
               block_data.stats.exhaustive = false;
               stop = true;
               if(config.verbose_solving >= 1) {
-                printf("%% WARNING: block %d stops because the search tree is deeper than MAX_SEARCH_DEPTH=%d, search is not exhaustive\n", blockIdx.x, MAX_SEARCH_DEPTH);
+                printf("%% WARNING: block %d stops because the search tree is deeper than -maxdepth %" PRIu64 ", search is not exhaustive\n", blockIdx.x, static_cast<uint64_t>(config.max_depth));
               }
             }
             __syncthreads();
