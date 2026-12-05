@@ -10,9 +10,6 @@
 #include <thread>
 #include <chrono>
 
-/** This is required in order to guess the usage of global memory, and increase the CUDA default limit. */
-#define MAX_SEARCH_DEPTH 10000
-
 namespace bt = ::battery;
 
 /**
@@ -65,39 +62,35 @@ struct UnifiedData {
   /** The memory configuration of each block. */
   MemoryConfig mem_config;
 
-  UnifiedData(const CP<Itv>& cp, MemoryConfig mem_config)
+  /** The number of blocks and of subproblems are set once the memory of a block is known (see `barebones_dive_and_solve`). */
+  UnifiedData(const CP<Itv>& cp)
    : root(GridCP::tag_gpu_block_copy{}, false, cp)
    , stop(false)
-   , mem_config(mem_config)
-  {
-    size_t num_subproblems = 1;
-    num_subproblems <<= root.config.subproblems_power;
-    root.stats.eps_num_subproblems = num_subproblems;
-  }
+  {}
 };
 
 struct GridData;
 using IStore = VStore<Itv, bt::pool_allocator>;
 using IProp = PIR<IStore, bt::pool_allocator>;
-using strategies_type = bt::vector<StrategyType<bt::global_allocator>, bt::global_allocator>;
+using strategy_type = StrategyType<bt::pool_allocator>;
+using strategies_type = bt::vector<strategy_type, bt::pool_allocator>;
 
 /** Data private to a single block. */
 struct BlockData {
-  /** The store of variables at the root of the current subproblem. */
-  abstract_ptr<VStore<Itv, bt::global_allocator>> root_store;
+  /** The store of variables at the root of the current subproblem (component `SEARCH`). */
+  abstract_ptr<IStore> root_store;
 
-  /** The best solution found so far in this block. */
-  abstract_ptr<VStore<Itv, bt::global_allocator>> best_store;
+  /** The best solution found so far in this block (component `SEARCH`). */
+  abstract_ptr<IStore> best_store;
 
-  /** The current store of variables.
-   * We use a `pool_allocator`, this allows to easily switch between global memory and shared memory, if the store of variables can fit inside.
+  /** The current store of variables (component `STORE`).
+   * It is allocated in a memory pool, which is either in shared or global memory (see `MemoryConfig`).
    * */
   abstract_ptr<IStore> store;
 
-  /** The propagators implemented as an array of bytecodes.
-   * Similarly, the propagators can be stored in the global or shared memory.
-   * If the propagators do not fit in shared memory, the array of propagators is shared among all blocks.
-   * It is possible because the propagators are state-less, we avoid duplicating them in each block.
+  /** The propagators implemented as an array of bytecodes (component `PROP`).
+   * Similarly, they are allocated in a memory pool, either in shared or global memory.
+   * Each block holds its own copy of the bytecodes.
    * */
   abstract_ptr<IProp> iprop;
 
@@ -129,8 +122,10 @@ struct BlockData {
   /** On backtracking, the value to restore `next_unassigned_var`. */
   int snapshot_next_unassigned_var;
 
-  /** The decision taken when exploring the tree. */
-  bt::vector<LightBranch<Itv>, bt::global_allocator> decisions;
+  /** The decision taken when exploring the tree (component `SEARCH`).
+   * Its capacity is the maximum depth of the search tree of a subproblem (option `-maxdepth`), so the memory of a block does not grow during the search.
+   * The nodes at the maximum depth are pruned, and the search is then not exhaustive. */
+  bt::vector<LightBranch<Itv>, bt::pool_allocator> decisions;
 
   /** Current depth of the search tree. */
   int depth;
@@ -144,27 +139,38 @@ struct BlockData {
   /** The time at which the kernel was started, useful to compute the time of the best bound. */
   cuda::std::chrono::system_clock::time_point start_time;
 
+  /** The memory pools of the block, one per component (see `MemComponent`). */
+  bt::pool_allocator pools[NUM_COMPONENTS];
+
   __device__ BlockData()
    : subproblem_idx(0)
    , current_strategy(0)
    , next_unassigned_var(0)
-   , decisions(5000)
    , depth(0)
   {}
 
-  __device__ void allocate(const UnifiedData& unified_data, const GridData& grid_data, unsigned char* shared_mem) {
+  /** Allocate the data of the block, component by component, in the order of `MemComponent`.
+   * During the probe, the memory of each component is measured as soon as all its data is allocated.
+   * The memory of the fixpoint engine is allocated and measured in the kernel.
+   */
+  __device__ void allocate(UnifiedData& unified_data, unsigned char* shared_mem) {
     if(threadIdx.x == 0) {
       subproblem_idx = blockIdx.x;
-      const MemoryConfig& mem_config = unified_data.mem_config;
+      MemoryConfig& mem_config = unified_data.mem_config;
       const auto& u_store = *(unified_data.root.store);
       const auto& u_iprop = *(unified_data.root.iprop);
-      bt::pool_allocator shared_mem_pool(mem_config.make_shared_pool(shared_mem));
-      bt::pool_allocator store_allocator(mem_config.make_store_pool(shared_mem_pool));
-      bt::pool_allocator prop_allocator(mem_config.make_prop_pool(shared_mem_pool));
-      root_store = bt::make_shared<VStore<Itv, bt::global_allocator>, bt::global_allocator>(u_store);
-      best_store = bt::make_shared<VStore<Itv, bt::global_allocator>, bt::global_allocator>(u_store);
-      store = bt::allocate_shared<IStore, bt::pool_allocator>(store_allocator, u_store, store_allocator);
-      iprop = bt::allocate_shared<IProp, bt::pool_allocator>(prop_allocator, u_iprop, store, prop_allocator);
+      pools[STORE] = mem_config.make_pool(STORE, shared_mem);
+      store = bt::allocate_shared<IStore, bt::pool_allocator>(pools[STORE], u_store, pools[STORE]);
+      mem_config.record(STORE, pools[STORE]);
+      pools[PROP] = mem_config.make_pool(PROP, shared_mem);
+      iprop = bt::allocate_shared<IProp, bt::pool_allocator>(pools[PROP], u_iprop, store, pools[PROP]);
+      mem_config.record(PROP, pools[PROP]);
+      pools[SEARCH] = mem_config.make_pool(SEARCH, shared_mem);
+      root_store = bt::allocate_shared<IStore, bt::pool_allocator>(pools[SEARCH], u_store, pools[SEARCH]);
+      best_store = bt::allocate_shared<IStore, bt::pool_allocator>(pools[SEARCH], u_store, pools[SEARCH]);
+      decisions = bt::vector<LightBranch<Itv>, bt::pool_allocator>(unified_data.root.config.max_depth, pools[SEARCH]);
+      mem_config.record(SEARCH, pools[SEARCH]);
+      pools[FIXPOINT] = mem_config.make_pool(FIXPOINT, shared_mem);
     }
   }
 
@@ -235,7 +241,7 @@ struct BlockData {
    * \param has_changed is a Boolean in shared memory.
    * \param idx is a decreasing integer in shared memory.
    */
-  __device__ INLINE void input_order_split(bool& has_changed, UB<int>& idx, const StrategyType<bt::global_allocator>& strategy)
+  __device__ INLINE void input_order_split(bool& has_changed, UB<int>& idx, const strategy_type& strategy)
   {
     bool split_in_store = strategy.vars.empty();
     int n = split_in_store ? store->vars() : strategy.vars.size();
@@ -275,7 +281,7 @@ struct BlockData {
    * */
   template <class F>
   __device__ INLINE void lattice_smallest_split(bool& has_changed, UB<int>& idx,
-    const StrategyType<bt::global_allocator>& strategy, F f)
+    const strategy_type& strategy, F f)
   {
     using T = decltype(f(Itv{}));
     __shared__ T value;
@@ -395,18 +401,18 @@ struct BlockData {
     //   (int)decisions[depth-1].children[0].lb().load(), (int)decisions[depth-1].children[0].ub().load(),
     //   (int)decisions[depth-1].children[1].lb().load(), (int)decisions[depth-1].children[1].ub().load(),
     //   decisions[depth-1].ropes[0], decisions[depth-1].ropes[1]);
-    // Reallocate decisions if needed.
-    if(decisions.size() == depth) {
-      printf("resize to %d\n", (int)decisions.size() * 2);
-      decisions.resize(decisions.size() * 2);
-    }
   }
 };
 
-/** Data shared among all blocks. */
+/** Data shared among all blocks.
+ * The search strategies and the array of blocks are allocated in the grid region of the arena (see `MemoryConfig`), in this order: since the array of blocks comes last, the memory of the grid region grows by exactly `sizeof(BlockData)` per block.
+ */
 struct GridData {
+  /** The search strategy is immutable and shared among the blocks. */
+  strategies_type search_strategies;
+
   /** The private data of each block. */
-  bt::vector<BlockData, bt::global_allocator> blocks;
+  bt::vector<BlockData, bt::pool_allocator> blocks;
 
   /** We generate the subproblems lazily.
    * Suppose we generate `2^3` subproblems, we represent the first subproblem as `000`, the second as `001`, the third as `010`, and so on.
@@ -431,26 +437,26 @@ struct GridData {
   /** A specific strategy is used for the subproblem decomposition during the diving phase. */
   bool has_eps_strategy;
 
-  /** The search strategy is immutable and shared among the blocks. */
-  strategies_type search_strategies;
-
   /** The objective variable to minimize.
    * Maximization problem are transformed into minimization problems by negating the objective variable.
    * Equal to -1 if the problem is a satisfaction problem.
    */
   AVar obj_var;
 
-  __device__ GridData(const GridCP& root)
-   : blocks(root.stats.num_blocks)
+  __device__ GridData(const GridCP& root, const bt::pool_allocator& grid_pool)
+   : search_strategies(root.strategies, grid_pool)
+   , blocks(root.stats.num_blocks, grid_pool)
    , next_subproblem(root.stats.num_blocks)
    , print_lock(1)
    , has_eps_strategy(root.config.eps_var_order != "default")
-   , search_strategies(root.strategies)
    , obj_var(root.minimize_obj_var)
   {}
 };
 
-MemoryConfig configure_gpu_barebones(CP<Itv>&);
+int max_num_blocks(const CP<Itv>&, const cudaDeviceProp&);
+void configure_stack(const CP<Itv>&, const cudaDeviceProp&);
+void configure_blocks(CP<Itv>&, int max_blocks, MemoryConfig&, const cudaDeviceProp&);
+MemoryConfig probe_memory(UnifiedData&, bt::unique_ptr<GridData, bt::global_allocator>*);
 __global__ void initialize_global_data(UnifiedData*, bt::unique_ptr<GridData, bt::global_allocator>*);
 __global__ void gpu_barebones_solve(UnifiedData*, GridData*);
 template <class FPEngine>
@@ -474,26 +480,53 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
     cp.print_mzn_statistics();
     return;
   }
-  MemoryConfig mem_config = configure_gpu_barebones(cp);
-  auto unified_data = bt::make_unique<UnifiedData, ConcurrentAllocator>(cp, mem_config);
+  cudaDeviceProp deviceProp;
+  CUDA_CHECK(cudaGetDeviceProperties(&deviceProp, 0));
+
+  /** I. Number of blocks and stack.
+   * The device heap (used by `malloc` in kernels) only holds objects of fixed size: `GridData`, the timers of each block and the control blocks of the memory pools, under 1KB per block.
+   * The default heap of 8MB is thus enough for thousands of blocks, more than can be resident on current GPUs (at most 8 blocks of 256 threads per SM).
+   */
+  int max_blocks = max_num_blocks(cp, deviceProp);
+  configure_stack(cp, deviceProp);
+  size_t heap_bytes;
+  CUDA_CHECK(cudaDeviceGetLimit(&heap_bytes, cudaLimitMallocHeapSize));
+  cp.stats.print_memory_statistics(cp.config.verbose_solving, "heap_memory", heap_bytes);
+
+  /** II. We measure the memory used by a block (see `probe_memory`).
+   * The unified data and the grid data are created once, and reused for solving. */
+  auto unified_data = bt::make_unique<UnifiedData, ConcurrentAllocator>(cp);
   auto grid_data = bt::make_unique<bt::unique_ptr<GridData, bt::global_allocator>, ConcurrentAllocator>();
+  MemoryConfig mem_config = probe_memory(*unified_data, grid_data.get());
+
+  /** III. Knowing the memory of a block, we configure the number of blocks and the shared memory, and allocate the global memory of all blocks. */
+  configure_blocks(cp, max_blocks, mem_config, deviceProp);
+  auto& uroot = unified_data->root;
+  uroot.config.subproblems_power = cp.config.subproblems_power;
+  uroot.stats.num_blocks = cp.stats.num_blocks;
+  uroot.stats.eps_num_subproblems = size_t{1} << cp.config.subproblems_power;
+  unified_data->mem_config = mem_config;
+
+  /** IV. Solving. */
   initialize_global_data<<<1,1>>>(unified_data.get(), grid_data.get());
-  CUDAEX(cudaDeviceSynchronize());
+  check_kernel_launch("initialize_global_data");
+  CUDA_CHECK(cudaDeviceSynchronize());
   /** We wait that either the solving is interrupted, or that all threads have finished. */
   /** Block the signal CTRL-C to notify the threads if we must exit. */
   block_signal_ctrlc();
   gpu_barebones_solve
     <<<static_cast<unsigned int>(cp.stats.num_blocks),
       CUDA_THREADS_PER_BLOCK,
-      mem_config.shared_bytes>>>
+      mem_config.shared_bytes()>>>
     (unified_data.get(), grid_data->get());
+  check_kernel_launch("gpu_barebones_solve");
   auto now = std::chrono::steady_clock::now();
   int64_t time_to_kernel_start = std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count();
   bool interrupted = wait_solving_ends(unified_data->stop, unified_data->root, start);
-  CUDAEX(cudaDeviceSynchronize());
+  CUDA_CHECK(cudaDeviceSynchronize());
   reduce_blocks<<<1,1>>>(unified_data.get(), grid_data->get());
-  CUDAEX(cudaDeviceSynchronize());
-  auto& uroot = unified_data->root;
+  check_kernel_launch("reduce_blocks");
+  CUDA_CHECK(cudaDeviceSynchronize());
   if(uroot.stats.solutions > 0) {
     // We add the time before the kernel starts to the time needed to find the best bound.
     uroot.stats.timers.time_of(Timer::LATEST_BEST_OBJ_FOUND) += time_to_kernel_start;
@@ -512,38 +545,108 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
     unified_data->root.stats.print_mzn_end_stats();
   }
   deallocate_global_data<<<1,1>>>(grid_data.get());
-  CUDAEX(cudaDeviceSynchronize());
+  check_kernel_launch("deallocate_global_data");
+  CUDA_CHECK(cudaDeviceSynchronize());
+  unified_data->mem_config.free_arena();
 }
 
-/** We configure the GPU according to the user configuration:
- * 1) Guess the "best" number of blocks per SM, if not provided.
- * 2) Update the number of subproblems to at least "300 * B" where B is the number of blocks.
- * 3) Configure the size of the shared memory.
- * 4) Increase the global heap memory.
- * 5) Increase the stack size if requested by the user.
- */
-MemoryConfig configure_gpu_barebones(CP<Itv>& cp) {
-  auto& config = cp.config;
-
-  /** I. Number of blocks per SM. */
-  cudaDeviceProp deviceProp;
-  cudaGetDeviceProperties(&deviceProp, 0);
+/** The maximum number of blocks is limited by the number of blocks that can be resident on the GPU at the same time, and by the option `-or`. */
+int max_num_blocks(const CP<Itv>& cp, const cudaDeviceProp& deviceProp) {
   int max_block_per_sm;
-  cudaOccupancyMaxActiveBlocksPerMultiprocessor(&max_block_per_sm, (void*) gpu_barebones_solve, CUDA_THREADS_PER_BLOCK, 0);
+  CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&max_block_per_sm, (void*) gpu_barebones_solve, CUDA_THREADS_PER_BLOCK, 0));
   if(cp.config.verbose_solving) {
     printf("%% max_blocks_per_sm=%d\n", max_block_per_sm);
   }
+  int max_blocks = max_block_per_sm * deviceProp.multiProcessorCount;
   if(cp.config.or_nodes != 0) {
-    cp.stats.num_blocks = std::min(max_block_per_sm * deviceProp.multiProcessorCount, (int)cp.config.or_nodes);
-    if(cp.config.verbose_solving >= 1 && cp.stats.num_blocks < cp.config.or_nodes) {
-      printf("%% WARNING: -or %d is too high on your GPU architecture, it has been reduced to %d.\n", (int)cp.config.or_nodes, cp.stats.num_blocks);
+    if(cp.config.verbose_solving >= 1 && max_blocks < cp.config.or_nodes) {
+      printf("%% WARNING: -or %d is too high on your GPU architecture, it has been reduced to %d.\n", (int)cp.config.or_nodes, max_blocks);
     }
+    max_blocks = std::min(max_blocks, (int)cp.config.or_nodes);
   }
-  else {
-    cp.stats.num_blocks = max_block_per_sm * deviceProp.multiProcessorCount;
+  return max_blocks;
+}
+
+/** Increase the stack if requested by the user. */
+void configure_stack(const CP<Itv>& cp, const cudaDeviceProp& deviceProp) {
+  const auto& config = cp.config;
+  if(config.stack_kb != 0) {
+    CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, config.stack_kb*1000));
+    // The stack allocated depends on the maximum number of threads per SM, not on the actual number of threads per block.
+    size_t total_stack_size = deviceProp.multiProcessorCount * deviceProp.maxThreadsPerMultiProcessor * config.stack_kb * 1000;
+    cp.stats.print_memory_statistics(config.verbose_solving, "stack_memory", total_stack_size);
+  }
+}
+
+/** The probe: we run the solver on a single block until the root node is propagated, to measure the memory used by each component of a block and by the grid data (see `MemoryConfig`).
+ * The configuration of `unified_data` is changed for the probe and restored afterwards, except the number of blocks and of subproblems, which are set once the number of blocks is known.
+ * \return The memory configuration with the measured sizes, all components being in global memory.
+ */
+MemoryConfig probe_memory(UnifiedData& unified_data, bt::unique_ptr<GridData, bt::global_allocator>* grid_data) {
+  auto& root = unified_data.root;
+  size_t stop_after_n_nodes = root.config.stop_after_n_nodes;
+  root.config.stop_after_n_nodes = 1;
+  root.config.subproblems_power = 0;
+  root.stats.num_blocks = 1;
+  root.stats.eps_num_subproblems = 1;
+  unified_data.mem_config.allocate_probe_arena();
+  initialize_global_data<<<1,1>>>(&unified_data, grid_data);
+  check_kernel_launch("initialize_global_data");
+  CUDA_CHECK(cudaDeviceSynchronize());
+  gpu_barebones_solve<<<1, CUDA_THREADS_PER_BLOCK, 0>>>(&unified_data, grid_data->get());
+  check_kernel_launch("gpu_barebones_solve");
+  CUDA_CHECK(cudaDeviceSynchronize());
+  deallocate_global_data<<<1,1>>>(grid_data);
+  check_kernel_launch("deallocate_global_data");
+  CUDA_CHECK(cudaDeviceSynchronize());
+  unified_data.mem_config.free_arena();
+  unified_data.mem_config.probing = false;
+  root.config.stop_after_n_nodes = stop_after_n_nodes;
+  unified_data.stop.clear();
+  return unified_data.mem_config;
+}
+
+/** After the probe, we know how much memory a block needs.
+ * 1) The number of blocks is limited by the free global memory (memory already used on the GPU, e.g., by other processes, is not available).
+ * 2) Place the components of a block in shared memory when possible.
+ * 3) Allocate the global memory of all blocks.
+ * 4) Update the number of subproblems to at least "subproblems_factor * B" where B is the number of blocks.
+ */
+void configure_blocks(CP<Itv>& cp, int max_blocks, MemoryConfig& mem_config, const cudaDeviceProp& deviceProp) {
+  auto& config = cp.config;
+  mem_config.set_all_global();
+  /** The largest number of blocks whose memory fits in `free_mem`, when everything is in global memory (worst case).
+   * The arena of `n` blocks holds `align16(grid_fixed_bytes + n * bytes_per_block_in_global_mem())` bytes (see `MemoryConfig::arena_bytes_for`). */
+  const size_t fixed_bytes = mem_config.grid_fixed_bytes + 15;
+  const size_t per_block_bytes = mem_config.bytes_per_block_in_global_mem();
+  auto fitting_blocks = [&](size_t free_mem) {
+    return free_mem > fixed_bytes ? (free_mem - fixed_bytes) / per_block_bytes : size_t{0};
+  };
+  size_t free_mem, total_mem;
+  CUDA_CHECK(cudaMemGetInfo(&free_mem, &total_mem));
+  size_t num_blocks = std::min(static_cast<size_t>(max_blocks), fitting_blocks(free_mem));
+  while(true) {
+    if(num_blocks == 0) {
+      printf("%% ERROR: Not enough free GPU memory to run a single block (%zu bytes needed, %zu bytes free).\n", fixed_bytes + per_block_bytes, free_mem);
+      exit_unknown();
+    }
+    mem_config.set_all_global();
+    if(!config.only_global_memory) {
+      int blocks_per_sm = (static_cast<int>(num_blocks) + deviceProp.multiProcessorCount - 1) / deviceProp.multiProcessorCount;
+      mem_config.place_in_shared((void*) gpu_barebones_solve, config.verbose_solving, blocks_per_sm, CUDA_THREADS_PER_BLOCK);
+    }
+    if(mem_config.allocate_arena(num_blocks)) {
+      break;
+    }
+    // The free memory is only an estimate, and other processes can allocate memory in the meantime: we retry with fewer blocks.
+    CUDA_CHECK(cudaMemGetInfo(&free_mem, &total_mem));
+    num_blocks = std::min(num_blocks - 1, fitting_blocks(free_mem));
+  }
+  cp.stats.num_blocks = static_cast<int>(num_blocks);
+  if(config.verbose_solving >= 1 && cp.stats.num_blocks < max_blocks) {
+    printf("%% INFO: The number of blocks is limited to %d (instead of %d) by the free global memory.\n", cp.stats.num_blocks, max_blocks);
   }
 
-  /** II. Number of subproblems. */
   cp.stats.print_stat("subproblems_power", cp.config.subproblems_power);
   if(cp.config.subproblems_power == -1) {
     cp.config.subproblems_power = 0;
@@ -552,62 +655,27 @@ MemoryConfig configure_gpu_barebones(CP<Itv>& cp) {
     }
   }
 
-  /** III. Size of the heap global memory.
-   * The estimation is very conservative, normally we should not run out of memory.
-   * */
-  size_t store_bytes = gpu_sizeof<IStore>() + gpu_sizeof<abstract_ptr<IStore>>() + cp.store->vars() * gpu_sizeof<Itv>();
-  size_t iprop_bytes = gpu_sizeof<IProp>() + gpu_sizeof<abstract_ptr<IProp>>() + cp.iprop->num_deductions() * gpu_sizeof<bytecode_type>() + gpu_sizeof<typename IProp::bytecodes_type>();
-  size_t mem_per_block = gpu_sizeof<BlockData>()
-    + store_bytes * size_t{3}  // current, root, best.
-    + store_bytes * size_t{2}  // search strategies
-    + iprop_bytes * size_t{2}
-    + cp.iprop->num_deductions() * size_t{4} * gpu_sizeof<int>()  // fixpoint engine
-    + (gpu_sizeof<int>() + gpu_sizeof<LightBranch<Itv>>()) * size_t{MAX_SEARCH_DEPTH};
-  size_t estimated_global_mem = gpu_sizeof<UnifiedData>() + store_bytes * size_t{5} + iprop_bytes +
-    gpu_sizeof<GridData>();
-
-  size_t mem_for_blocks = deviceProp.totalGlobalMem - estimated_global_mem - (deviceProp.totalGlobalMem / 100 * 10);
-  cp.stats.num_blocks = std::max(size_t{1}, std::min(mem_for_blocks / mem_per_block, static_cast<size_t>(cp.stats.num_blocks)));
-  estimated_global_mem += cp.stats.num_blocks * mem_per_block;
-  if(estimated_global_mem > deviceProp.totalGlobalMem / 100 * 90) {
-    printf("%% WARNING: The estimated global memory is larger than 90%% of the total global memory.\n\
-%% It is possible to run out of memory during solving.\n");
-  }
-  CUDAEX(cudaDeviceSetLimit(cudaLimitMallocHeapSize, deviceProp.totalGlobalMem / 100 * 90));
-  cp.stats.print_memory_statistics(cp.config.verbose_solving, "heap_memory", estimated_global_mem);
-  cp.stats.print_memory_statistics(cp.config.verbose_solving, "mem_per_block", mem_per_block);
-  cp.stats.print_memory_statistics(cp.config.verbose_solving, "total_global_mem_bytes", deviceProp.totalGlobalMem);
-
-  // We still need to improve this, for some large problems, it is required to avoid running out of memory.
-  cp.stats.num_blocks = std::min(cp.stats.num_blocks, 200000000 / cp.store->vars());
+  cp.stats.print_memory_statistics(config.verbose_solving, "total_global_mem_bytes", deviceProp.totalGlobalMem);
+  cp.stats.print_memory_statistics(config.verbose_solving, "free_global_mem_bytes", free_mem);
+  cp.stats.print_memory_statistics(config.verbose_solving, "mem_per_block", mem_config.bytes_per_block_in_global_mem());
+  cp.stats.print_memory_statistics(config.verbose_solving, "arena_memory", mem_config.arena_bytes);
   cp.stats.print_stat("num_blocks", cp.stats.num_blocks);
-
-  /** IV. Increase the stack if requested by the user. */
-  if(config.stack_kb != 0) {
-    CUDAEX(cudaDeviceSetLimit(cudaLimitStackSize, config.stack_kb*1000));
-    // The stack allocated depends on the maximum number of threads per SM, not on the actual number of threads per block.
-    size_t total_stack_size = deviceProp.multiProcessorCount * deviceProp.maxThreadsPerMultiProcessor * config.stack_kb * 1000;
-    cp.stats.print_memory_statistics(cp.config.verbose_solving, "stack_memory", total_stack_size);
-  }
-
-  /** V. Configure the shared memory size. */
-  int blocks_per_sm = std::max(1, (cp.stats.num_blocks + deviceProp.multiProcessorCount - 1) / deviceProp.multiProcessorCount);
-  MemoryConfig mem_config;
-  if(config.only_global_memory) {
-    mem_config = MemoryConfig(store_bytes, iprop_bytes);
-  }
-  else {
-    mem_config = MemoryConfig((void*) gpu_barebones_solve, config.verbose_solving, blocks_per_sm, store_bytes, iprop_bytes);
-  }
   mem_config.print_mzn_statistics(config, cp.stats);
-  return mem_config;
 }
 
 __global__ void initialize_global_data(
   UnifiedData* unified_data,
   bt::unique_ptr<GridData, bt::global_allocator>* grid_data_ptr)
 {
-  *grid_data_ptr = bt::make_unique<GridData, bt::global_allocator>(unified_data->root);
+  MemoryConfig& mem_config = unified_data->mem_config;
+  bt::pool_allocator grid_pool = mem_config.make_grid_pool();
+  *grid_data_ptr = bt::make_unique<GridData, bt::global_allocator>(unified_data->root, grid_pool);
+  mem_config.record_grid(grid_pool, sizeof(BlockData));
+  /** We check that the grid data uses the memory measured by the probe. */
+  if(unified_data->root.config.verbose_solving >= 1 && !mem_config.probing) {
+    printf("%% the grid data uses %" PRIu64 " bytes of the %" PRIu64 " bytes of the grid region\n",
+      static_cast<uint64_t>(grid_pool.used()), static_cast<uint64_t>(mem_config.grid_bytes()));
+  }
 }
 
 #define TIMEPOINT(KIND) \
@@ -616,24 +684,35 @@ __global__ void initialize_global_data(
   }
 
 __global__ void gpu_barebones_solve(UnifiedData* unified_data, GridData* grid_data) {
-  extern __shared__ unsigned char shared_mem[];
+  /** The pools of the components in shared memory must start at an address aligned on 16 bytes (see `MemoryConfig::bytes`). */
+  extern __shared__ __align__(16) unsigned char shared_mem[];
   auto& config = unified_data->root.config;
+  const bool probing = unified_data->mem_config.probing;
   BlockData& block_data = grid_data->blocks[blockIdx.x];
-  if(threadIdx.x == 0 && blockIdx.x == 0 && config.verbose_solving) {
+  if(threadIdx.x == 0 && blockIdx.x == 0 && config.verbose_solving && !probing) {
     printf("%% GPU kernel started, starting solving...\n");
   }
 
   /** A. Initialization the block data and the fixpoint engine. */
 
-  block_data.allocate(*unified_data, *grid_data, shared_mem);
+  block_data.allocate(*unified_data, shared_mem);
   __syncthreads();
   IProp& iprop = *block_data.iprop;
 #ifdef TURBO_NO_ENTAILED_PROP_REMOVAL
   __shared__ BlockAsynchronousFixpointGPU<true> fp_engine;
 #else
-  __shared__ FixpointSubsetGPU<BlockAsynchronousFixpointGPU<true>, bt::global_allocator, CUDA_THREADS_PER_BLOCK> fp_engine;
-  fp_engine.init(iprop.num_deductions());
+  using FPEngine = FixpointSubsetGPU<BlockAsynchronousFixpointGPU<true>, bt::pool_allocator, CUDA_THREADS_PER_BLOCK>;
+  __shared__ FPEngine fp_engine;
+  /** The shared memory is not initialized: we construct the fixpoint engine, so its arrays do not hold garbage allocators when they are initialized. */
+  if(threadIdx.x == 0) {
+    new(&fp_engine) FPEngine();
+  }
+  __syncthreads();
+  fp_engine.init(iprop.num_deductions(), block_data.pools[FIXPOINT]);
 #endif
+  if(threadIdx.x == 0) {
+    unified_data->mem_config.record(FIXPOINT, block_data.pools[FIXPOINT]);
+  }
   /** This shared variable is necessary to avoid multiple threads to read into `unified_data.stop.test()`,
    * potentially reading different values and leading to deadlock. */
   __shared__ bool stop;
@@ -652,7 +731,7 @@ __global__ void gpu_barebones_solve(UnifiedData* unified_data, GridData* grid_da
 
   size_t num_subproblems = unified_data->root.stats.eps_num_subproblems;
   while(block_data.subproblem_idx < num_subproblems && !stop) {
-    if(config.verbose_solving >= 2 && threadIdx.x == 0) {
+    if(config.verbose_solving >= 2 && threadIdx.x == 0 && !probing) {
       grid_data->print_lock.acquire();
       printf("%% Block %d solves subproblem num %" PRIu64 "\n", blockIdx.x, block_data.subproblem_idx);
       grid_data->print_lock.release();
@@ -788,20 +867,34 @@ __global__ void gpu_barebones_solve(UnifiedData* unified_data, GridData* grid_da
             }
           }
           __syncthreads();
-          block_data.split(has_changed, grid_data->search_strategies);
-          __syncthreads();
-          // Split was not able to split a domain. It means that the search strategy is not complete due to unsplittable infinite domains.
-          // We trigger backtracking, and set exhaustive to `false`.
-          if(block_data.decisions[block_data.depth - 1].var == -1) {
-            is_leaf_node = true;
-            block_data.stats.exhaustive = false;
-            if(threadIdx.x == 0 && config.verbose_solving >= 1) { printf("%% WARNING: infinite element detected during branching, search is not exhaustive\n");}
+          /** The stack of decisions is full (its capacity is `-maxdepth`): we prune the current node by backtracking, and the search is not exhaustive. */
+          if(static_cast<size_t>(block_data.depth) == block_data.decisions.size()) {
+            if(threadIdx.x == 0) {
+              is_leaf_node = true;
+              // We only warn the first time the search of this block becomes non-exhaustive.
+              if(block_data.stats.exhaustive && config.verbose_solving >= 1) {
+                printf("%% WARNING: block %d prunes the nodes at depth -maxdepth %" PRIu64 ", search is not exhaustive\n", blockIdx.x, static_cast<uint64_t>(config.max_depth));
+              }
+              block_data.stats.exhaustive = false;
+            }
+            __syncthreads();
           }
-          else if(threadIdx.x == 0) {
-            // Apply the decision.
-            // printf("split on %d (", block_data.decisions[block_data.depth-1].var); block_data.store->project(block_data.decisions[block_data.depth-1].var).print(); printf(")\n");
-            block_data.store->embed(block_data.decisions[block_data.depth-1].var, block_data.decisions[block_data.depth-1].next());
-            // printf("left decision: %d [", block_data.decisions[block_data.depth - 1].var); block_data.decisions[block_data.depth - 1].current().print(); printf("]\n");
+          else {
+            block_data.split(has_changed, grid_data->search_strategies);
+            __syncthreads();
+            // Split was not able to split a domain. It means that the search strategy is not complete due to unsplittable infinite domains.
+            // We trigger backtracking, and set exhaustive to `false`.
+            if(block_data.decisions[block_data.depth - 1].var == -1) {
+              is_leaf_node = true;
+              block_data.stats.exhaustive = false;
+              if(threadIdx.x == 0 && config.verbose_solving >= 1) { printf("%% WARNING: infinite element detected during branching, search is not exhaustive\n");}
+            }
+            else if(threadIdx.x == 0) {
+              // Apply the decision.
+              // printf("split on %d (", block_data.decisions[block_data.depth-1].var); block_data.store->project(block_data.decisions[block_data.depth-1].var).print(); printf(")\n");
+              block_data.store->embed(block_data.decisions[block_data.depth-1].var, block_data.decisions[block_data.depth-1].next());
+              // printf("left decision: %d [", block_data.decisions[block_data.depth - 1].var); block_data.decisions[block_data.depth - 1].current().print(); printf("]\n");
+            }
           }
         }
 
@@ -891,6 +984,13 @@ __global__ void gpu_barebones_solve(UnifiedData* unified_data, GridData* grid_da
     block_data.stats.cumulative_time_block = block_data.stats.timers.time_of(Timer::FIRST_BLOCK_IDLE);
   }
   __syncthreads();
+  /** We check that the memory used by block 0 is the one measured by the probe. */
+  if(threadIdx.x == 0 && blockIdx.x == 0 && config.verbose_solving >= 1 && !probing) {
+    for(int c = 0; c < NUM_COMPONENTS; ++c) {
+      printf("%% block 0 uses %" PRIu64 " bytes of the %" PRIu64 " bytes of the component %s\n",
+        static_cast<uint64_t>(block_data.pools[c].used()), static_cast<uint64_t>(unified_data->mem_config.bytes[c]), component_name(c));
+    }
+  }
 #ifndef TURBO_NO_ENTAILED_PROP_REMOVAL
   fp_engine.destroy();
 #endif
