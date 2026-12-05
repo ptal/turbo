@@ -81,10 +81,10 @@ using strategies_type = bt::vector<strategy_type, bt::pool_allocator>;
 
 /** Data private to a single block. */
 struct BlockData {
-  /** The store of variables at the root of the current subproblem (component `BLOCK`). */
+  /** The store of variables at the root of the current subproblem (component `SEARCH`). */
   abstract_ptr<IStore> root_store;
 
-  /** The best solution found so far in this block (component `BLOCK`). */
+  /** The best solution found so far in this block (component `SEARCH`). */
   abstract_ptr<IStore> best_store;
 
   /** The current store of variables (component `STORE`).
@@ -126,7 +126,7 @@ struct BlockData {
   /** On backtracking, the value to restore `next_unassigned_var`. */
   int snapshot_next_unassigned_var;
 
-  /** The decision taken when exploring the tree (component `BLOCK`).
+  /** The decision taken when exploring the tree (component `SEARCH`).
    * Its capacity is the maximum depth of the search tree of a subproblem (option `-maxdepth`), so the memory of a block does not grow during the search.
    * The nodes at the maximum depth are pruned, and the search is then not exhaustive. */
   bt::vector<LightBranch<Itv>, bt::pool_allocator> decisions;
@@ -169,11 +169,11 @@ struct BlockData {
       pools[PROP] = mem_config.make_pool(PROP, shared_mem);
       iprop = bt::allocate_shared<IProp, bt::pool_allocator>(pools[PROP], u_iprop, store, pools[PROP]);
       mem_config.record(PROP, pools[PROP]);
-      pools[BLOCK] = mem_config.make_pool(BLOCK, shared_mem);
-      root_store = bt::allocate_shared<IStore, bt::pool_allocator>(pools[BLOCK], u_store, pools[BLOCK]);
-      best_store = bt::allocate_shared<IStore, bt::pool_allocator>(pools[BLOCK], u_store, pools[BLOCK]);
-      decisions = bt::vector<LightBranch<Itv>, bt::pool_allocator>(unified_data.root.config.max_depth, pools[BLOCK]);
-      mem_config.record(BLOCK, pools[BLOCK]);
+      pools[SEARCH] = mem_config.make_pool(SEARCH, shared_mem);
+      root_store = bt::allocate_shared<IStore, bt::pool_allocator>(pools[SEARCH], u_store, pools[SEARCH]);
+      best_store = bt::allocate_shared<IStore, bt::pool_allocator>(pools[SEARCH], u_store, pools[SEARCH]);
+      decisions = bt::vector<LightBranch<Itv>, bt::pool_allocator>(unified_data.root.config.max_depth, pools[SEARCH]);
+      mem_config.record(SEARCH, pools[SEARCH]);
       pools[FIXPOINT] = mem_config.make_pool(FIXPOINT, shared_mem);
     }
   }
@@ -609,9 +609,9 @@ void configure_blocks(CP<Itv>& cp, int max_blocks, MemoryConfig& mem_config, con
   auto& config = cp.config;
   mem_config.set_all_global();
   /** The largest number of blocks whose memory fits in `free_mem`, when everything is in global memory (worst case).
-   * The arena of `n` blocks holds `align16(grid_fixed_bytes + n * block_data_bytes) + n * global_bytes()` bytes (see `MemoryConfig::arena_bytes_for`). */
+   * The arena of `n` blocks holds `align16(grid_fixed_bytes + n * block_data_sizeof) + n * global_bytes()` bytes (see `MemoryConfig::arena_bytes_for`). */
   const size_t fixed_bytes = mem_config.grid_fixed_bytes + 15;
-  const size_t per_block_bytes = mem_config.block_data_bytes + mem_config.global_bytes();
+  const size_t per_block_bytes = mem_config.block_data_sizeof + mem_config.global_bytes();
   auto fitting_blocks = [&](size_t free_mem) {
     return free_mem > fixed_bytes ? (free_mem - fixed_bytes) / per_block_bytes : size_t{0};
   };

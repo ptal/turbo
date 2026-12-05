@@ -22,8 +22,8 @@ enum MemComponent : int {
   STORE,
   /** The propagators (`BlockData::iprop`). */
   PROP,
-  /** The remaining data of a block: `BlockData::root_store`, `BlockData::best_store` and `BlockData::decisions`. */
-  BLOCK,
+  /** The state of the search of a block: `BlockData::root_store`, `BlockData::best_store` and `BlockData::decisions`. */
+  SEARCH,
   /** The arrays of the fixpoint engine. */
   FIXPOINT,
   NUM_COMPONENTS
@@ -33,7 +33,7 @@ CUDA inline const char* component_name(int c) {
   switch(c) {
     case STORE: return "store";
     case PROP: return "propagator";
-    case BLOCK: return "block";
+    case SEARCH: return "search";
     case FIXPOINT: return "fixpoint";
     default: return "unknown";
   }
@@ -41,7 +41,7 @@ CUDA inline const char* component_name(int c) {
 
 /** The components that can be stored in shared memory, by decreasing priority.
  * A component is placed in shared memory only if all the components before it are in shared memory too.
- * `BLOCK` is always stored in global memory.
+ * `SEARCH` is always stored in global memory.
  */
 inline constexpr MemComponent shared_priority[] = {STORE, PROP, FIXPOINT};
 
@@ -63,10 +63,10 @@ struct MemoryConfig {
   bool in_shared[NUM_COMPONENTS];
 
   /** The grid region holds the search strategies and the array of `BlockData`, allocated in this order (see `GridData`).
-   * It is measured by the probe: `grid_fixed_bytes` does not depend on the number of blocks, and each block adds `block_data_bytes` (the size of `BlockData`).
-   * Because the array of `BlockData` is allocated last, the grid region of `n` blocks uses exactly `grid_fixed_bytes + n * block_data_bytes` bytes. */
+   * It is measured by the probe: `grid_fixed_bytes` does not depend on the number of blocks, and each block adds `block_data_sizeof` (the size of `BlockData`).
+   * Because the array of `BlockData` is allocated last, the grid region of `n` blocks uses exactly `grid_fixed_bytes + n * block_data_sizeof` bytes. */
   size_t grid_fixed_bytes;
-  size_t block_data_bytes;
+  size_t block_data_sizeof;
 
   /** The number of blocks having their memory in the arena (one during the probe). */
   size_t num_blocks;
@@ -76,7 +76,7 @@ struct MemoryConfig {
   unsigned char* arena;
   size_t arena_bytes;
 
-  MemoryConfig(): probing(false), bytes{}, in_shared{}, grid_fixed_bytes(0), block_data_bytes(0), num_blocks(0), arena(nullptr), arena_bytes(0) {}
+  MemoryConfig(): probing(false), bytes{}, in_shared{}, grid_fixed_bytes(0), block_data_sizeof(0), num_blocks(0), arena(nullptr), arena_bytes(0) {}
   MemoryConfig(const MemoryConfig&) = default;
   MemoryConfig& operator=(const MemoryConfig&) = default;
 
@@ -86,7 +86,7 @@ struct MemoryConfig {
 
   /** The size of the grid region, rounded up to 16 bytes so the memory of the blocks starts at the same alignment as in the probe. */
   CUDA size_t grid_bytes() const {
-    return align16(grid_fixed_bytes + num_blocks * block_data_bytes);
+    return align16(grid_fixed_bytes + num_blocks * block_data_sizeof);
   }
 
   /** The number of bytes of dynamic shared memory required by a block. */
@@ -143,7 +143,7 @@ struct MemoryConfig {
   /** During the probe, measure the grid region once the search strategies and the array of `BlockData` (of a single block) are allocated. */
   __device__ void record_grid(const bt::pool_allocator& pool, size_t block_data_size) {
     if(probing) {
-      block_data_bytes = block_data_size;
+      block_data_sizeof = block_data_size;
       grid_fixed_bytes = pool.used() - block_data_size;
     }
   }
@@ -184,7 +184,7 @@ struct MemoryConfig {
     probing = true;
     num_blocks = 1;
     grid_fixed_bytes = 0;
-    block_data_bytes = 0;
+    block_data_sizeof = 0;
     for(int c = 0; c < NUM_COMPONENTS; ++c) {
       bytes[c] = 0;
       in_shared[c] = false;
@@ -193,7 +193,7 @@ struct MemoryConfig {
 
   /** The global memory required by `n` blocks, including the grid region. */
   size_t arena_bytes_for(size_t n) const {
-    return align16(grid_fixed_bytes + n * block_data_bytes) + n * global_bytes();
+    return align16(grid_fixed_bytes + n * block_data_sizeof) + n * global_bytes();
   }
 
   /** Allocate the global memory of `n` blocks.
