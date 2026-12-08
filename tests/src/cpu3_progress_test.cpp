@@ -73,7 +73,7 @@ TEST(SharedProgress, TakeNextHandsOutEachIndexExactlyOnce) {
   std::vector<std::vector<size_t>> taken(num_threads);
   run_contended([&](size_t t) {
     for(;;) {
-      const size_t k = G.take_next_subproblem();
+      const size_t k = G.take_next_subproblem(t);
       if(k >= num_subproblems) { break; }
       taken[t].push_back(k);
     }
@@ -217,4 +217,87 @@ TEST(SharedProgress, CountSolutionWithoutALimitNeverStops) {
   EXPECT_EQ(total(unplaced), size_t{0});
   EXPECT_EQ(total(placed), num_threads * calls_per_thread);
   EXPECT_EQ(G.solutions_found.load(), num_threads * calls_per_thread);
+}
+
+TEST(SharedProgress, ClaimWordRoundTripsAtTheMaximumPower) {
+  // -sub 30 is the maximum (cpu_solving.hpp:87): L needs 30 bits, r needs 5.
+  for(auto [L, r] : {std::pair<size_t,int>{0, 30}, {(size_t{1} << 30) - 32, 5}, {8, 2}}) {
+    size_t gotL = 0, gotT = 0;
+    cpu3::SharedProgress::unpack_claim(cpu3::SharedProgress::pack_claim(L, r), gotL, gotT);
+    EXPECT_EQ(gotL, L);
+    EXPECT_EQ(gotT, L + (size_t{1} << r));
+  }
+  EXPECT_NE(cpu3::SharedProgress::pack_claim(0, 1), cpu3::SharedProgress::NO_CLAIM);
+}
+
+TEST(SharedProgress, ClaimSettledSucceedsExactlyOnce) {
+  // Eight threads racing for ONE subtree. Exactly one licence to report may be issued.
+  cpu3::SharedProgress G(num_threads);
+  std::vector<size_t> won(num_threads, 0);
+  run_contended([&](size_t t) { if(G.claim_settled(8, 2)) { ++won[t]; } });
+  EXPECT_EQ(total(won), size_t{1});
+  EXPECT_EQ(G.claim_overflow.load(), size_t{0});
+}
+
+TEST(SharedProgress, ClaimSettledAllowsDisjointSubtrees) {
+  // Eight threads, eight DIFFERENT subtrees: every one must be granted.
+  cpu3::SharedProgress G(num_threads);
+  std::vector<size_t> won(num_threads, 0);
+  run_contended([&](size_t t) { if(G.claim_settled(t * 4, 2)) { ++won[t]; } });
+  EXPECT_EQ(total(won), num_threads);
+  EXPECT_EQ(G.claim_overflow.load(), size_t{0});
+}
+
+TEST(SharedProgress, IsClaimedUsesContainmentNotEquality) {
+  cpu3::SharedProgress G(num_threads);
+  ASSERT_TRUE(G.claim_settled(8, 2));              // [8, 12)
+  EXPECT_FALSE(G.is_claimed(7));
+  EXPECT_TRUE(G.is_claimed(8));
+  EXPECT_TRUE(G.is_claimed(11));
+  EXPECT_FALSE(G.is_claimed(12));
+}
+
+TEST(SharedProgress, RetirementNeverDropsAnOccupiedClaim) {
+  // One worker parks on an index inside [8,12); that claim must survive every later insert.
+  cpu3::SharedProgress G(num_threads);
+  ASSERT_TRUE(G.claim_settled(8, 2));
+  G.current_idx_for_test(0, 9);
+  for(size_t i = 0; i < 10 * num_threads; ++i) { G.claim_settled(100 + i * 4, 2); }
+  EXPECT_TRUE(G.is_claimed(9));
+  EXPECT_EQ(G.claim_overflow.load(), size_t{0});
+}
+
+TEST(SharedProgress, ClaimTableReusesSlotsInSteadyState) {
+  // num_threads slots, 10x that many claims: every insert past the first few MUST overwrite.
+  // A table that cannot retire would report overflow; one that retires too eagerly would
+  // grant the same subtree twice.
+  cpu3::SharedProgress G(num_threads);
+  constexpr size_t claims = 10 * num_threads;
+  size_t granted = 0;
+  for(size_t i = 0; i < claims; ++i) { if(G.claim_settled(i * 4, 2)) { ++granted; } }
+  EXPECT_EQ(granted, claims);
+  EXPECT_EQ(G.claim_overflow.load(), size_t{0});
+  // The table remembers what it has just stored. It must NOT be asserted to remember all of
+  // them: forgetting an old claim is legal by design (spec C6), which is the whole reason the
+  // slots are reusable. Only an evicted-too-early claim is a defect, and
+  // RetirementNeverDropsAnOccupiedClaim is what pins that.
+  EXPECT_FALSE(G.claim_settled((claims - 1) * 4, 2));
+}
+
+TEST(SharedProgress, TakeAndPublishAreAtomicAgainstRetire) {
+  // The regression test for C4. Eight threads alternate taking indices and claiming the
+  // subtree their index falls in. If a take could publish late, a live claim would look
+  // retirable, get overwritten, and be granted a second time.
+  cpu3::SharedProgress G(num_threads);
+  std::vector<size_t> granted(num_threads, 0);
+  run_contended([&](size_t t) {
+    for(size_t i = 0; i < 200; ++i) {
+      const size_t k = G.take_next_subproblem(t);
+      if(G.claim_settled((k >> 2) << 2, 2)) { ++granted[t]; }
+    }
+  });
+  // Every index handed out lies in exactly one aligned 4-wide subtree, and each such subtree
+  // may be granted at most once, so the grants cannot exceed the number of subtrees touched.
+  const size_t highest = G.next_subproblem.load();
+  EXPECT_LE(total(granted), (highest >> 2) + 1);
 }

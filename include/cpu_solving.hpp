@@ -258,6 +258,44 @@ struct SharedProgress {
    *  subproblem and once per solution, not once per node. */
   alignas(64) std::mutex print_lock;
 
+  // ---- Settled-subtree claims (spec 5.1-5.3) -------------------------------------------------
+  // They sit after `print_lock`, never among the atomics above: those share the line that `stop`
+  // and `global_best_bound` are polled on at every node, and nothing here may dirty it.
+
+  /** The slot scans below need it, and it is the size of both tables. A table of one slot per
+   *  worker, not one entry per subproblem, because -sub goes up to 30 and 2^30 entries would
+   *  be unaffordable. */
+  const size_t num_workers;
+
+  /** "Subtree [L, L + 2^r) is settled, and its reporter has been chosen." NO_CLAIM marks a free
+   *  slot; it cannot collide with a real claim because r == 0 never produces one (that dive
+   *  reached the subproblem root and settles nobody), so a packed word is never 0.
+   *
+   *  `(L, r)` is packed into ONE word because `is_claimed` reads without the lock: with two
+   *  fields a reader could see L from one claim and r from another, a forged interval, and a
+   *  forged interval is the one way `is_claimed` could make a worker skip a subproblem that has
+   *  solutions of its own. A single 64-bit atomic load cannot be torn. */
+  std::unique_ptr<std::atomic<uint64_t>[]> claims;
+
+  /** The subproblem index each worker is on or has just taken. Deliberately NOT atomic: it is
+   *  read and written only under `claim_lock`, and that is exactly what makes retirement exact
+   *  (spec C4) -- taking an index and publishing it are one step with respect to every
+   *  `claim_settled`, so a claim is never judged unoccupied while a worker is moving into it. */
+  std::unique_ptr<size_t[]> current_idx;
+
+  /** Serialises index handout, claim insertion and slot retirement. Lock order (spec C9): never
+   *  held while `print_lock` is taken, so `close_leaf`, which prints, never runs inside it.
+   *  `raise_next_subproblem` is a lock-free CAS loop and takes no lock, so calling it while
+   *  holding this one is not lock nesting. */
+  std::mutex claim_lock;
+
+  /** Statistics, printed at the end of `cpu_solve3`. Neither is read by the search. */
+  std::atomic<size_t> claims_lost;      // claim_settled returned false: someone else reports
+  std::atomic<size_t> dives_skipped;    // a dive abandoned because its index was already claimed
+  /** No slot was free or retirable. The caller is still told `true`: reporting twice is the
+   *  behaviour before this table existed, losing a solution would be a new defect. */
+  std::atomic<size_t> claim_overflow;
+
   /** `next_subproblem` starts at `num_workers` because worker `i` begins on subproblem `i`,
    *  as on the GPU (`barebones_dive_and_solve.hpp:157` `subproblem_idx = blockIdx.x` and
    *  `:445` `next_subproblem(num_blocks)`). */
@@ -266,7 +304,19 @@ struct SharedProgress {
    , next_subproblem(num_workers)
    , stop(false)
    , solutions_found(0)
-  {}
+   , num_workers(num_workers)
+   , claims(new std::atomic<uint64_t>[num_workers])
+   , current_idx(new size_t[num_workers])
+   , claims_lost(0)
+   , dives_skipped(0)
+   , claim_overflow(0)
+  {
+    for(size_t i = 0; i < num_workers; ++i) {
+      claims[i].store(NO_CLAIM, std::memory_order_relaxed);
+      // Worker i starts on subproblem i, as WorkerSlot's `worker.subproblem_idx = idx` says.
+      current_idx[i] = i;
+    }
+  }
 
   /** Tighten the shared bound. \return true if this call improved it. */
   bool publish_bound(value_t v) {
@@ -289,9 +339,92 @@ struct SharedProgress {
     }
   }
 
-  /** \return the index to solve, or >= num_subproblems when the queue is drained. */
-  size_t take_next_subproblem() {
-    return next_subproblem.fetch_add(1);
+  /** Free-slot sentinel of `claims`. See there for why no real claim packs to 0. */
+  static constexpr uint64_t NO_CLAIM = 0;
+
+  /** -sub is capped at 30, so L fits in 30 bits and r in 5; the low 8 bits hold r. */
+  static uint64_t pack_claim(size_t L, int r) {
+    return (uint64_t(L) << 8) | uint64_t(r);
+  }
+
+  /** Decode a non-NO_CLAIM word into the half-open interval [L, T) of subproblem indices. */
+  static void unpack_claim(uint64_t word, size_t& L, size_t& T) {
+    L = size_t(word >> 8);
+    T = L + (size_t{1} << (word & 0xff));
+  }
+
+  /** \return the index to solve, or >= num_subproblems when the queue is drained.
+   *
+   *  Handing the index out and recording it in `current_idx` happen under one hold of
+   *  `claim_lock` (spec C4): were the record written afterwards, a `claim_settled` could run in
+   *  between, find no worker inside a claim this worker is about to enter, and retire it. */
+  size_t take_next_subproblem(size_t worker_id) {
+    std::lock_guard<std::mutex> guard(claim_lock);
+    const size_t k = next_subproblem.fetch_add(1);
+    current_idx[worker_id] = k;
+    return k;
+  }
+
+  /** Test-only: park worker `worker_id` on index `k` without running a search, since
+   *  `current_idx` is private to `claim_lock`. */
+  void current_idx_for_test(size_t worker_id, size_t k) {
+    std::lock_guard<std::mutex> guard(claim_lock);
+    current_idx[worker_id] = k;
+  }
+
+  /** Try to become the reporter of the settled subtree [L, L + 2^r), r >= 1.
+   *
+   *  \return true if the caller is the reporter (it must report the subtree's one solution),
+   *  false if an identical claim already exists (someone else reports). Either way
+   *  `next_subproblem` is raised past the subtree, so no later `take_next_subproblem` hands out
+   *  an index inside it. When the table has no usable slot the answer is still true and
+   *  `claim_overflow` counts it: duplicate reports are what happened before this table, a lost
+   *  solution would be new.
+   *
+   *  A slot is reusable when it is free or retirable, i.e. no worker's current index lies in
+   *  its interval: such a claim can no longer be needed to stop anyone, which is why forgetting
+   *  it is legal (spec C6). The scan is exact only because `current_idx` is read under the same
+   *  lock that `take_next_subproblem` writes it under. */
+  bool claim_settled(size_t L, int r) {
+    const uint64_t word = pack_claim(L, r);
+    std::lock_guard<std::mutex> guard(claim_lock);
+    for(size_t i = 0; i < num_workers; ++i) {
+      if(claims[i].load(std::memory_order_relaxed) == word) {
+        return false;
+      }
+    }
+    for(size_t i = 0; i < num_workers; ++i) {
+      const uint64_t old = claims[i].load(std::memory_order_relaxed);
+      if(old != NO_CLAIM) {
+        size_t oL, oT;
+        unpack_claim(old, oL, oT);
+        bool occupied = false;
+        for(size_t w = 0; w < num_workers; ++w) {
+          if(current_idx[w] >= oL && current_idx[w] < oT) { occupied = true; break; }
+        }
+        if(occupied) { continue; }
+      }
+      claims[i].store(word, std::memory_order_relaxed);
+      raise_next_subproblem(L + (size_t{1} << r));
+      return true;
+    }
+    claim_overflow.fetch_add(1, std::memory_order_relaxed);
+    raise_next_subproblem(L + (size_t{1} << r));
+    return true;
+  }
+
+  /** Is subproblem index `k` inside a live claim? Lock-free: a stale or missed answer only means
+   *  a dive that could have been skipped is made, never a subproblem skipped wrongly, because
+   *  each word is read whole (see `claims`). */
+  bool is_claimed(size_t k) const {
+    for(size_t i = 0; i < num_workers; ++i) {
+      const uint64_t word = claims[i].load(std::memory_order_relaxed);
+      if(word == NO_CLAIM) { continue; }
+      size_t L, T;
+      unpack_claim(word, L, T);
+      if(k >= L && k < T) { return true; }
+    }
+    return false;
   }
 
   /** Claim a place for one solution, where `limit` is `config.stop_after_n_solutions` and 0 means
@@ -439,6 +572,9 @@ struct Worker {
   int depth;
   int current_strategy;
   int next_unassigned_var;
+  // This worker's slot in SharedProgress::current_idx, which take_next_subproblem fills in.
+  // The constructor defaults it to 0 so that a test building a lone Worker needs no id.
+  const size_t id;
   // The subproblem this worker is on. Worker i starts on subproblem i, which is why
   // SharedProgress::next_subproblem starts just past the last worker.
   size_t subproblem_idx;
@@ -454,7 +590,7 @@ struct Worker {
   // Statistics (owned by the worker so that several workers can run without sharing counters)
   Statistics<BasicAlloc> stats;
 
-  Worker(const SharedProblem& P, IStore& store, IProp& iprop, LIStore& best_store)
+  Worker(const SharedProblem& P, IStore& store, IProp& iprop, LIStore& best_store, size_t id = 0)
    : store(store)
    , iprop(iprop)
    , problem_root_snapshot(store.snapshot(store.get_allocator()))
@@ -463,6 +599,7 @@ struct Worker {
    , decisions(64)
    , depth(0)
    , current_strategy(P.dive_first_strategy), next_unassigned_var(0)
+   , id(id)
    , subproblem_idx(0)
    , wl(P)
    , has_best(false), best_bound(0)
@@ -529,7 +666,7 @@ struct WorkerSlot {
    // `best` is a store of its own upstream and stays one here: a worker keeps the best solution
    // IT found, and the reduction after the join decides whose is the answer.
    , best_store(battery::allocate_shared<LIStore, BasicAlloc>(basic_alloc, *cp.best, basic_alloc))
-   , worker(P, *store, *iprop, *best_store)
+   , worker(P, *store, *iprop, *best_store, idx)
   {
     worker.subproblem_idx = idx;
   }
@@ -1469,7 +1606,7 @@ inline void eps_driver(const SharedProblem& P, Worker& W, SharedProgress& G, CPT
 
     // G. Move to the next subproblem. The post-increment is atomic, so no two workers can be
     //    handed the same index.
-    W.subproblem_idx = G.take_next_subproblem();
+    W.subproblem_idx = G.take_next_subproblem(W.id);
   }
   if(W.stats.nodes < cp.config.stop_after_n_nodes && !G.stop.load(std::memory_order_relaxed)) {
     W.stats.num_blocks_done = 1;
@@ -1625,6 +1762,11 @@ void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
   cpu3::finalize_stats(cp, start, num_workers, num_subproblems);
   cp.print_final_solution();
   cp.print_mzn_statistics();
+  // Through Statistics::print_stat, which is public and honours `print_statistics`, so these
+  // lines need no change to statistics.hpp (shared with the GPU solver).
+  cp.stats.print_stat("cpu3_claims_lost", G.claims_lost.load());
+  cp.stats.print_stat("cpu3_dives_skipped", G.dives_skipped.load());
+  cp.stats.print_stat("cpu3_claim_overflow", G.claim_overflow.load());
 }
 
 #endif
