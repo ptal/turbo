@@ -43,7 +43,7 @@ struct Fixture {
    , strategies(make_strategies(order))
    , best(static_cast<int>(doms.size()), basic_alloc)
    , P(*iprop, static_cast<int>(doms.size()), strategies, false, -1)
-   , W(P, *store, *iprop, best)
+   , W(P, *store, *iprop, best, 0)
   {
     for(int i = 0; i < static_cast<int>(doms.size()); ++i) {
       store->embed(i, doms[i]);

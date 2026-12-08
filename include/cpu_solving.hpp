@@ -573,7 +573,6 @@ struct Worker {
   int current_strategy;
   int next_unassigned_var;
   // This worker's slot in SharedProgress::current_idx, which take_next_subproblem fills in.
-  // The constructor defaults it to 0 so that a test building a lone Worker needs no id.
   const size_t id;
   // The subproblem this worker is on. Worker i starts on subproblem i, which is why
   // SharedProgress::next_subproblem starts just past the last worker.
@@ -590,7 +589,7 @@ struct Worker {
   // Statistics (owned by the worker so that several workers can run without sharing counters)
   Statistics<BasicAlloc> stats;
 
-  Worker(const SharedProblem& P, IStore& store, IProp& iprop, LIStore& best_store, size_t id = 0)
+  Worker(const SharedProblem& P, IStore& store, IProp& iprop, LIStore& best_store, size_t id)
    : store(store)
    , iprop(iprop)
    , problem_root_snapshot(store.snapshot(store.get_allocator()))
