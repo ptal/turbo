@@ -56,3 +56,41 @@ TEST(SkipTarget, JumpsPastTheWholeSubtree) {
   EXPECT_EQ(cpu3::skip_target(0, 1), 2u);   // leaf after 1 left turn      -> skip "00","01"
   EXPECT_EQ(cpu3::skip_target(5, 1), 6u);
 }
+TEST(SubtreeBase, ClearsTheLowBitsAndTilesTheIndexSpace) {
+  // `L` is k with its low r bits dropped: the first index of the range [L, L + 2^r) that one dive
+  // leaf settles, and the value handed to claim_settled. An off-by-one here is worse than a
+  // duplicate report -- it claims the WRONG range, so the indices of the real one are reported by
+  // nobody, which is the loss the whole mechanism exists to prevent.
+  //
+  // Every expectation below is a written-out literal. Deriving one with `(k >> r) << r` would be
+  // the implementation checking itself and would pass for any shift direction.
+  EXPECT_EQ(cpu3::subtree_base(4, 2), 4u);   // "100": k is already the base of [4, 8)
+  EXPECT_EQ(cpu3::subtree_base(5, 2), 4u);   // "101": same leaf, so the same claim as 4
+  EXPECT_EQ(cpu3::subtree_base(7, 2), 4u);   // the last index of [4, 8)
+  EXPECT_EQ(cpu3::subtree_base(8, 2), 8u);   // the next range begins; it does not run on from 4
+  EXPECT_EQ(cpu3::subtree_base(0, 2), 0u);
+  // r == 1 is the smallest r a claim can carry (claim_settled asserts r >= 1): one bit dropped.
+  EXPECT_EQ(cpu3::subtree_base(6, 1), 6u);
+  EXPECT_EQ(cpu3::subtree_base(7, 1), 6u);
+  // The widest ranges the solver can reach: -sub is capped at 30, so an index is below
+  // 2^30 == 1073741824, and 1073741823 is the largest one there is.
+  EXPECT_EQ(cpu3::subtree_base(1073741823, 29), 536870912u);  // = 2^29, the upper half
+  EXPECT_EQ(cpu3::subtree_base(1073741823, 30), 0u);          // one range covers every index
+
+  // The two properties the claim arithmetic rests on, checked with multiplication and remainder
+  // instead of the shift under test. `width` is doubled rather than shifted for the same reason.
+  //  - k lies inside [L, L + 2^r): the claimer's own index is in the range it inserts, which is
+  //    what keeps its slot occupied until every worker has left the range (spec C5).
+  //  - L is a multiple of the width: ranges tile the index space rather than straddling each
+  //    other, which is what makes two claims identical or disjoint, never nested (spec C2).
+  const size_t ks[] = {0, 1, 5, 6, 255, 256, 1000, 1073741823};
+  for(size_t k : ks) {
+    size_t width = 2;                        // r == 1
+    for(int r = 1; r <= 30; ++r, width *= 2) {
+      const size_t L = cpu3::subtree_base(k, r);
+      EXPECT_LE(L, k)            << "k=" << k << " r=" << r;
+      EXPECT_LT(k - L, width)    << "k=" << k << " r=" << r;
+      EXPECT_EQ(L % width, 0u)   << "k=" << k << " r=" << r;
+    }
+  }
+}
