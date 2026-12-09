@@ -31,14 +31,31 @@
 // so the search loop is shared by every thread without a single write being shared.
 //
 // Known deviations. Each is true today and breaks when the thing named changes.
-// - -a, or -n k with k > 1, at -p > 1 can report one solution more than once, so num_solutions is
-//   an upper bound on the number of DISTINCT solutions; it is exact at -n 1 and at one worker, and
-//   a warning is printed for the combination. A worker raises the shared subproblem counter to its
-//   skip target only after reaching the leaf, so a peer already holding an index in that range
-//   dives to the same leaf -- the index protocol shared with the GPU
-//   (barebones_dive_and_solve.hpp:729-732). Never the other direction: a solution leaf has every
-//   variable singleton, so a skipped range cannot hide a different solution. Exactness needs a
-//   settled watermark distinct from next_subproblem.
+// - On a satisfaction problem num_solutions counts DISTINCT solutions at every -p, -sub and -n:
+//   no solution is ever counted twice, so a run that reaches the end of the search reports
+//   min(-n, the number of solutions) and -a reports them all. What makes that true is that a
+//   settled subtree is reported by exactly one worker. When a dive reaches a leaf ABOVE its
+//   subproblem root -- a node propagation has failed, or one with nothing left to branch on, so
+//   either of dive_to_subproblem's two leaf exits -- the remaining r bits of an index name
+//   branches that do not exist, so the whole index range [L, L + 2^r) names that one single node.
+//   The dive calls SharedProgress::claim_settled for the range, only the claimer reports it, and a
+//   worker whose own index is already inside a live claim does not dive at all (eps_driver
+//   section B1). Three invariants carry that (spec 5.3), and each names what breaks it: C2, two
+//   claims are disjoint or identical and never nested, so the report test is exact equality of
+//   the packed (L, r) word and never interval containment; C6, the table holds nothing but true
+//   facts and settledness never expires, so the lock-free is_claimed read before a dive is sound
+//   in one direction only -- a claim it misses costs one wasted dive, a claim it sees is real --
+//   which is why (L, r) stays in ONE atomic word, a torn read being the one way to forge a claim
+//   and skip a live subproblem; C4, index handout and current_idx publication share one
+//   claim_lock critical section, which is what makes slot retirement exact.
+//   The only route back to a duplicate report is the full-table fallback, which reports rather
+//   than discards -- a duplicate is the old behaviour, a lost solution would be new -- and
+//   cpu3_claim_overflow counts it: C5 proves num_workers slots always suffice, and the gates
+//   require that counter to be 0. On an OPTIMIZATION problem num_solutions is a different
+//   quantity in the first place, and order-dependent for the reason the next bullet gives: it
+//   counts the improving solutions walked through on the way to the optimum. -n does not bound
+//   it there -- record_solution's shared counter sits in the satisfaction branch, so
+//   count_solution is never called at all.
 // - `exhaustive`, and therefore the final separator, is in principle order-dependent: close_leaf
 //   clears it on the unbounded-objective and infinite-element paths, and whether a worker ever
 //   enters such a subtree depends on how good the shared bound was when it got there. Soundness is
@@ -295,7 +312,7 @@ struct SharedProgress {
 
   /** Statistics, printed at the end of `cpu_solve3`. Neither is read by the search. */
   std::atomic<size_t> claims_lost;      // claim_settled returned false: someone else reports
-  std::atomic<size_t> dives_skipped;    // a dive abandoned because its index was already claimed
+  std::atomic<size_t> dives_skipped;    // a dive not taken because its index was already claimed
   /** No slot was free or retirable. The caller is still told `true`: reporting twice is the
    *  behaviour before this table existed, losing a solution would be a new defect. */
   std::atomic<size_t> claim_overflow;
@@ -438,10 +455,10 @@ struct SharedProgress {
    *  "enumerate everything" (`-a`). Only `limit` places exist, so the counter stops there and the
    *  calls that arrive afterwards are told their solution is not part of the answer.
    *
-   *  What the cap bounds is the number of solutions REPORTED, which is not the number of DISTINCT
-   *  solutions once several workers are searching: the same solution leaf can be reached by more
-   *  than one of them, and each occurrence takes a place of its own. The two coincide at -n 1 and
-   *  at one worker. The file header's known deviations say why and what would fix it.
+   *  Every place goes to a DISTINCT solution leaf, so what the cap bounds is the number of
+   *  solutions, however many workers are searching: a leaf that several of them reach is reported
+   *  by its one claimer, and the claim is made before record_solution reaches this function
+   *  (dive_to_subproblem, and the file header's first bullet).
    *
    *  \return the place this solution was given, counting from 1, or 0 when the limit had already
    *  been reached and this solution is not part of the answer. A caller stops the search when the
@@ -1560,11 +1577,14 @@ inline void eps_driver(const SharedProblem& P, Worker& W, SharedProgress& G, CPT
   while(W.subproblem_idx < num_subproblems) {
     if(worker_must_stop(W, G, cp, start)) { break; }
 
-    // B1. Drop an index whose subtree a peer has already settled and claimed the right to report
-    //     (section E). Diving to it would re-derive a node already known to be closed, throw the
-    //     result away and account nothing -- the claimer accounted the whole range [L, T) at
-    //     once, so a dropped index needs no accounting of its own here either. The GPU has no
-    //     counterpart to this because it has no claim table.
+    // B1. Drop an index whose subtree a peer has already settled and claimed the right to report.
+    //     That claim is published by the peer's own dive, at either of dive_to_subproblem's two
+    //     leaf exits -- the failed node and the leaf that cannot be split -- which is where the
+    //     fact this test reads is established; section E below only accounts for the range a
+    //     claim covers. Diving to a claimed index would re-derive a node already known to be
+    //     closed, throw the result away and account nothing -- the claimer accounted the whole
+    //     range [L, T) at once, so a dropped index needs no accounting of its own here either.
+    //     The GPU has no counterpart to this because it has no claim table.
     //
     //     `is_claimed` is lock-free and may be stale, which is sound in one direction only (spec
     //     C6): the table holds nothing but true facts and settledness never expires, so a claim
@@ -1747,24 +1767,6 @@ void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
     cp.config.eps_var_order != "default",
     cp.objective.is_satisfaction() ? -1 : cp.minimize_obj_var.vid());
   cpu3::SharedProgress G(num_workers);
-
-  // The solution count a parallel enumeration reports is an upper bound on the number of DISTINCT
-  // solutions, not that number (the file header says why), and num_solutions is printed as a
-  // MiniZinc statistic a user will act on. So the combination says so, every time, on stderr and
-  // not behind -v: a caveat the user has to ask for does not reach the one who did not know to
-  // ask. -n 1 -- the default -- and a single worker are both exact and print nothing.
-  //
-  // Satisfaction problems only, hence the position after P: `obj_vid < 0` is the same test
-  // extract_best_store uses, and it is what keeps the warning TRUE. On an optimization problem
-  // -n and -a change nothing at all -- record_solution's shared counter sits in the satisfaction
-  // branch, so count_solution is never called -- and num_solutions there counts the improving
-  // solutions walked through on the way to the optimum, not distinct answers. Warning about
-  // duplicate reports on such a run would describe an effect the flag does not have.
-  if(P.obj_vid < 0 && cp.config.stop_after_n_solutions != 1 && num_workers > 1) {
-    fprintf(stderr, "%% WARNING: with %zu search threads one solution can be reported by more "
-                    "than one of them, so num_solutions is an upper bound on the number of "
-                    "distinct solutions.\n", num_workers);
-  }
 
   // Every worker's state is allocated here, on the main thread, while there is still only one
   // thread: see WorkerSlot for why that is required and not merely tidy. Held by pointer so that
