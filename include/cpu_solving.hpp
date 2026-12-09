@@ -30,14 +30,18 @@
 // WorkerSlot owns the abstract domains and the allocator instances behind one Worker,
 // so the search loop is shared by every thread without a single write being shared.
 //
-// Known deviations. Each is true today and breaks when the thing named changes.
+// Properties worth knowing before changing anything here. Each is true today and breaks when the
+// thing named changes. The FIRST is a guarantee this file keeps; the two after it are deviations
+// the caller has to live with. The spec is authoritative wherever this summary and it disagree:
+// the invariants quoted in the first bullet are a convenience copy, not their definition.
 // - On a satisfaction problem num_solutions counts DISTINCT solutions at every -p, -sub and -n:
-//   no solution is ever counted twice, so a run that reaches the end of the search reports
-//   min(-n, the number of solutions) and -a reports them all. What makes that true is that a
-//   settled subtree is reported by exactly one worker. When a dive reaches a leaf ABOVE its
-//   subproblem root -- a node propagation has failed, or one with nothing left to branch on, so
-//   either of dive_to_subproblem's two leaf exits -- the remaining r bits of an index name
-//   branches that do not exist, so the whole index range [L, L + 2^r) names that one single node.
+//   no solution is counted twice, with the one named exception at the end of this bullet, so a run
+//   that reaches the end of the search reports min(-n, the number of solutions) and -a reports
+//   them all. What makes that true is that a settled subtree is reported by exactly one worker.
+//   When a dive reaches a leaf ABOVE its subproblem root -- a node propagation has failed, or one
+//   with nothing left to branch on, so either of dive_to_subproblem's two leaf exits -- the
+//   remaining r bits of an index name branches that do not exist, so the whole index range
+//   [L, L + 2^r) names that one single node.
 //   The dive calls SharedProgress::claim_settled for the range, only the claimer reports it, and a
 //   worker whose own index is already inside a live claim does not dive at all (eps_driver
 //   section B1). Three invariants carry that (spec 5.3), and each names what breaks it: C2, two
@@ -52,9 +56,10 @@
 //   than discards -- a duplicate is the old behaviour, a lost solution would be new -- and
 //   cpu3_claim_overflow counts it: C5 proves num_workers slots always suffice, and the gates
 //   require that counter to be 0. On an OPTIMIZATION problem num_solutions is a different
-//   quantity in the first place, and order-dependent for the reason the next bullet gives: it
-//   counts the improving solutions walked through on the way to the optimum. -n does not bound
-//   it there -- record_solution's shared counter sits in the satisfaction branch, so
+//   quantity in the first place, and order-dependent for a reason of its own: it counts the
+//   improving solutions walked through on the way to the optimum, and which improving solutions a
+//   run walks through depends on how good the shared bound was when it got there. -n does not
+//   bound it there -- record_solution's shared counter sits in the satisfaction branch, so
 //   count_solution is never called at all.
 // - `exhaustive`, and therefore the final separator, is in principle order-dependent: close_leaf
 //   clears it on the unbounded-objective and infinite-element paths, and whether a worker ever
@@ -456,9 +461,14 @@ struct SharedProgress {
    *  calls that arrive afterwards are told their solution is not part of the answer.
    *
    *  Every place goes to a DISTINCT solution leaf, so what the cap bounds is the number of
-   *  solutions, however many workers are searching: a leaf that several of them reach is reported
-   *  by its one claimer, and the claim is made before record_solution reaches this function
-   *  (dive_to_subproblem, and the file header's first bullet).
+   *  solutions and not the number of reports, however many workers are searching: a leaf that
+   *  several of them reach is reported by its one claimer, and the claim is made before
+   *  record_solution reaches this function (dive_to_subproblem, and the file header's first
+   *  bullet). The one exception is the exception everywhere else: when `claims` has no usable slot,
+   *  `claim_settled` answers true to everybody rather than lose a solution, and then two workers
+   *  CAN each take a place for the same leaf. `cpu3_claim_overflow` counts exactly that, C5 proves
+   *  it cannot happen with `num_workers` slots, and the gates require it to be 0 -- so a non-zero
+   *  value there is what invalidates the paragraph above.
    *
    *  \return the place this solution was given, counting from 1, or 0 when the limit had already
    *  been reached and this solution is not part of the answer. A caller stops the search when the
