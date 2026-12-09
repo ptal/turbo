@@ -1,12 +1,14 @@
 // Copyright 2026 Ching-Yao Tang
 //
 // Direct tests of the state cpu3's search threads share and mutate (`SharedProgress`).
-// Every end-to-end gate of the solver runs a single search thread, so a lost update or a
-// subproblem index handed out twice changes no solver output at all: these tests are the only
-// place where the atomicity of the four operations is observable. Each one therefore starts
-// eight threads and releases them together, so that the operation under test really is
-// contended -- eight calls made one after another from one thread prove nothing about a
-// compare-and-swap loop.
+// The end-to-end gates do run several search threads -- layer 3 at -p 2, 4 and 8, layer 4 at
+// -p 4, layer 5 up to -p 16 -- but all they can see of a lost update or a subproblem index handed
+// out twice is its effect on the solver's answer, in the runs where the race happens to fall the
+// wrong way: these tests are the only place where the atomicity of SharedProgress's operations is
+// observable directly, and the only place where the contention is forced rather than hoped for.
+// Each one therefore starts eight threads and releases them together, so that the operation under
+// test really is contended -- eight calls made one after another from one thread prove nothing
+// about a compare-and-swap loop.
 //
 // No assertion is made from a spawned thread: each thread accumulates into its own slot and
 // the main thread checks the invariants after the join.
@@ -271,12 +273,24 @@ TEST(SharedProgress, ClaimTableReusesSlotsInSteadyState) {
   // num_threads slots, 10x that many claims: every insert past the first few MUST overwrite.
   // A table that cannot retire would report overflow; one that retires too eagerly would
   // grant the same subtree twice.
+  //
+  // What this covers, honestly: ONE reused slot, not six. The constructor parks current_idx[i]
+  // on i, so [0, 4) and [4, 8) are permanently occupied and hold slots 0 and 1 forever; the
+  // linear first-fit scan then finds slot 2 retirable for every insert from the third onward and
+  // slots 3..7 are never written. So "the table rotates its slots" is exercised at a rotation
+  // width of one. Deliberately not restructured -- the retirement rule, which is what this test
+  // is for, is the same rule whichever slot it fires on.
   cpu3::SharedProgress G(num_threads);
   constexpr size_t claims = 10 * num_threads;
   size_t granted = 0;
   for(size_t i = 0; i < claims; ++i) { if(G.claim_settled(i * 4, 2)) { ++granted; } }
   EXPECT_EQ(granted, claims);
   EXPECT_EQ(G.claim_overflow.load(), size_t{0});
+  // Spec 6.2's third assertion: no OCCUPIED claim was retired along the way. [0, 4) and [4, 8)
+  // are occupied for the whole run by current_idx 0..3 and 4..7, so both must still be in the
+  // table after 10x num_threads inserts have swept through it.
+  EXPECT_TRUE(G.is_claimed(0));
+  EXPECT_TRUE(G.is_claimed(5));
   // The table remembers what it has just stored. It must NOT be asserted to remember all of
   // them: forgetting an old claim is legal by design (spec C6), which is the whole reason the
   // slots are reusable. Only an evicted-too-early claim is a defect, and
@@ -289,17 +303,39 @@ TEST(SharedProgress, TakeAndPublishAreAtomicAgainstRetire) {
   // subtree their index falls in. If a take could publish late, a live claim would look
   // retirable, get overwritten, and be granted a second time.
   cpu3::SharedProgress G(num_threads);
-  std::vector<size_t> granted(num_threads, 0);
+  // The L of every grant, not just how many: a count is what let this test pass the defect it
+  // exists to catch. Each thread appends to its own vector and the main thread pools them after
+  // the join, as everywhere else in this file.
+  std::vector<std::vector<size_t>> granted(num_threads);
   run_contended([&](size_t t) {
     for(size_t i = 0; i < 200; ++i) {
       const size_t k = G.take_next_subproblem(t);
-      if(G.claim_settled((k >> 2) << 2, 2)) { ++granted[t]; }
+      const size_t L = (k >> 2) << 2;
+      if(G.claim_settled(L, 2)) { granted[t].push_back(L); }
     }
   });
-  // Every index handed out lies in exactly one aligned 4-wide subtree, and each such subtree
-  // may be granted at most once, so the grants cannot exceed the number of subtrees touched.
+  std::vector<size_t> all;
+  for(const std::vector<size_t>& per_thread : granted) {
+    all.insert(all.end(), per_thread.begin(), per_thread.end());
+  }
+  std::sort(all.begin(), all.end());
+  // The assertion, exact: pooled over the threads, no aligned 4-wide subtree was granted twice.
+  // This was a bound with slack in it -- `total(granted) <= (highest >> 2) + 1`, worth about two
+  // spare grants -- which a SINGLE double grant passes. The spec does not accept a rare
+  // duplicate: G1 demands structural exactness, so the tolerance has to be zero.
+  size_t granted_twice = 0;
+  for(size_t i = 1; i < all.size(); ++i) {
+    if(all[i] == all[i - 1]) { ++granted_twice; }
+  }
+  EXPECT_EQ(granted_twice, size_t{0});
+  // Anti-vacuity: an empty pool has no duplicate either. 8 threads x 200 take-and-claim rounds
+  // cannot leave nothing granted.
+  EXPECT_GT(all.size(), size_t{0});
+  // Every index handed out lies in exactly one aligned 4-wide subtree, so the grants also cannot
+  // exceed the number of subtrees touched. Implied by the duplicate check above; kept because it
+  // is the bound that connects the grants to the indices actually handed out.
   const size_t highest = G.next_subproblem.load();
-  EXPECT_LE(total(granted), (highest >> 2) + 1);
+  EXPECT_LE(all.size(), (highest >> 2) + 1);
 }
 
 TEST(SharedProgress, ClaimOverflowStillGrantsTheClaim) {
