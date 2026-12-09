@@ -56,7 +56,3 @@ TEST(SkipTarget, JumpsPastTheWholeSubtree) {
   EXPECT_EQ(cpu3::skip_target(0, 1), 2u);   // leaf after 1 left turn      -> skip "00","01"
   EXPECT_EQ(cpu3::skip_target(5, 1), 6u);
 }
-TEST(OwnsSkipAccounting, OnlyTheLeftmost) {
-  EXPECT_TRUE(cpu3::owns_skip_accounting(4, 2));
-  EXPECT_FALSE(cpu3::owns_skip_accounting(5, 2));
-}

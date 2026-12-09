@@ -144,9 +144,12 @@ inline size_t skip_target(size_t k, int remaining_depth) {
   return ((k >> remaining_depth) + 1) << remaining_depth;
 }
 
-/** Whether k is the leftmost subproblem of its subtree (who owns the skip accounting). */
-inline bool owns_skip_accounting(size_t k, int remaining_depth) {
-  return (k & ((size_t{1} << remaining_depth) - 1)) == 0;
+/** The first subproblem index INSIDE the subtree k is in: the `L` of the claim that a dive leaf
+ *  there makes. With skip_target it brackets the range [L, T) that one leaf settles, and every
+ *  index in that range spells the same path down to it, so every dive stopping there computes the
+ *  same pair (spec C1). */
+inline size_t subtree_base(size_t k, int remaining_depth) {
+  return (k >> remaining_depth) << remaining_depth;
 }
 
 /** Built once, then frozen. A multi-threaded variant keeps one instance shared by all search threads. */
@@ -1225,16 +1228,31 @@ inline bool close_leaf(const SharedProblem& P, Worker& W, SharedProgress& G, CPT
  *  nothing, it only costs iterations. Which is why the queues differ and the subproblem roots
  *  do not.
  *
+ *  When a leaf cuts the dive short, the range [L, T) of indices it settles names ONE node: every
+ *  index in the range spells the same path, so every worker holding one arrives there. The leaf
+ *  is therefore reported, and accounted for, by whichever worker wins `claim_settled` for that
+ *  range; the others reach the same node and must stay silent, or the one solution standing there
+ *  is printed once per index (spec 5.1-5.3).
+ *
  *  \param remaining_depth out: how many levels were left undived, so the caller knows how large
  *  a subtree a leaf stands for.
+ *  \param i_claimed out: true if a leaf was reached AND this worker is its claimer, which is who
+ *  accounts for the indices the leaf settles. False on every other way out, the normal arrival at
+ *  the subproblem root included: that arrival settles nothing and claims nothing.
  *  \return false if the subproblem root was not reached, either because a leaf came first --
  *  and then every subproblem index below that leaf has been dealt with here -- or because the
  *  search must stop. The caller tells the two apart with SharedProgress::stop, as the GPU does
  *  with its own stop flag (barebones_dive_and_solve.hpp:716, :740). */
 inline bool dive_to_subproblem(const SharedProblem& P, Worker& W, SharedProgress& G, CPT& cp,
-                               size_t k, int d, int& remaining_depth,
+                               size_t k, int d, int& remaining_depth, bool& i_claimed,
                                const std::chrono::steady_clock::time_point& start) {
   remaining_depth = d;
+  i_claimed = false;
+  // Both leaf exits below claim with `remaining_depth` as the spec's `r`, which is exact BECAUSE
+  // the decrement happens after them, at the bottom of the loop: at a leaf the path has consumed
+  // k's bits d-1 .. remaining_depth and no more. The claim also stays inside this loop, never
+  // hoisted out of it: the loop condition is what guarantees r >= 1, and `claim_settled(L, 0)`
+  // would answer "someone else reports" for a subtree nobody claimed, which loses a solution.
   while(remaining_depth > 0) {
     // A dive level is a node like any other, so the deadline is evaluated here too and not only
     // at the two ends of the dive: a decomposition deep enough to matter is thousands of dives
@@ -1255,14 +1273,32 @@ inline bool dive_to_subproblem(const SharedProblem& P, Worker& W, SharedProgress
     // is checked after it, not before, so that a node which is both a solution and the last one
     // allowed still gets recorded.
     if(W.store.is_bot()) {
-      W.stats.fails++;
+      // A failed node is a leaf too, and the only worker allowed to count it is its claimer: the
+      // peers holding the other indices of [L, T) walk down to this very node and would each add
+      // the same failure again. The nodes already counted above are kept whoever wins -- a loser
+      // really did walk them.
+      i_claimed = G.claim_settled(subtree_base(k, remaining_depth), remaining_depth);
+      if(i_claimed) { W.stats.fails++; }
+      else { G.claims_lost.fetch_add(1, std::memory_order_relaxed); }
       if(stop_now) { G.stop.store(true); }
       return false;
     }
     int x = -1;  ValueOrder vo;
     auto r = select_branching_var(P, W, x, vo);
     if(r != SelectResult::SPLIT) {
-      stop_now |= close_leaf(P, W, G, cp, r, start);
+      // The claim decides who reports this leaf. A loser returns having touched nothing the
+      // winner touches -- no close_leaf, so no solution printed, no `solutions` counted, no
+      // `exhaustive` cleared -- because the winner has already done all of it for this same node.
+      // Nothing may be inserted between a won claim and close_leaf (spec C8): a worker that won
+      // and then left on a stop flag would take the solution with it, the peers having given up.
+      // That the claim comes BEFORE record_solution -> count_solution is load-bearing too: the
+      // other order would let a report that is about to be suppressed eat one of the `-n` places
+      // first (spec 5.4).
+      i_claimed = G.claim_settled(subtree_base(k, remaining_depth), remaining_depth);
+      if(i_claimed) { stop_now |= close_leaf(P, W, G, cp, r, start); }
+      else { G.claims_lost.fetch_add(1, std::memory_order_relaxed); }
+      // Still unconditional: `stop_now` also carries this worker's node-budget verdict, which
+      // the claim has nothing to do with.
       if(stop_now) { G.stop.store(true); }
       return false;
     }
@@ -1544,40 +1580,55 @@ inline void eps_driver(const SharedProblem& P, Worker& W, SharedProgress& G, CPT
 
     // D. Dive to the root of this subproblem.
     int remaining_depth = d;
-    bool reached = dive_to_subproblem(P, W, G, cp, W.subproblem_idx, d, remaining_depth, start);
+    bool i_claimed = false;
+    bool reached = dive_to_subproblem(P, W, G, cp, W.subproblem_idx, d, remaining_depth,
+                                      i_claimed, start);
     if(G.stop.load(std::memory_order_relaxed)) { break; }
 
     if(!reached) {
-      // E. Skip the subproblems that are no longer reachable. A leaf `remaining_depth` levels
-      //    above the subproblem root settles the whole subtree below it, and therefore every
-      //    subproblem index that shares the path taken so far: the counter jumps past all of
-      //    them at once. Only the worker holding the leftmost index of that subtree accounts
-      //    for them, so that two workers skipping overlapping subtrees cannot count the same
-      //    index twice (barebones_dive_and_solve.hpp:735).
+      // E. Account for the subproblems that are no longer reachable. A leaf `remaining_depth`
+      //    levels above the subproblem root settles the whole subtree below it, and therefore
+      //    every subproblem index that shares the path taken so far: the range [L, T).
+      //
+      //    No raise here. `claim_settled` raised the counter past T while holding `claim_lock`,
+      //    which is strictly stronger than raising from this point: no index inside [L, T) can
+      //    be handed out after the claim, whereas a raise deferred to here leaves the counter
+      //    dealing out indices of an already-settled subtree for the whole return trip.
+      //
+      //    Who accounts: the claimer, for the whole range at once, whether or not it happens to
+      //    hold the leftmost index of it. Losers add nothing, which is the point -- the
+      //    accounting now follows the same single-winner rule as the reporting, instead of a
+      //    second, independent one. Two mechanisms for one job is what let this subtree be
+      //    reported twice while being counted once. This is a deliberate divergence from the
+      //    GPU, which raises here and accounts by the leftmost index
+      //    (barebones_dive_and_solve.hpp:809-816): it has no claim table, so the leftmost index
+      //    is the only single-winner rule available to it.
       //
       //    Why `eps_solved + eps_skipped == num_subproblems` then holds at EVERY worker count,
-      //    which no gate checks above one worker:
-      //    - A raise can never jump an index OUT of the subtree it settled. Let L be the
-      //      leftmost index of that subtree and T its skip target. The raiser's own index k
-      //      satisfies L <= k (k is in the subtree) and k < counter (the counter handed k out,
-      //      and it only moves up), so counter > k >= L and the range the raise passes over,
-      //      [counter, T), lies inside [L, T) -- entirely within the settled subtree. No index
-      //      of any other subtree is ever lost to a raise.
+      //    which run_layer5.sh assertion (4) checks across its whole -p ladder:
       //    - Settled subtrees are pairwise disjoint. A dive stops at the SHALLOWEST leaf on its
       //      path, so a deeper leaf nested inside an already-settled subtree is never reached
-      //      by any dive, and no second subtree can overlap the first.
-      //    - Each settled subtree is accounted exactly once, by its leftmost index, which is
-      //      what owns_skip_accounting selects; and that leftmost index is always handed out,
-      //      because the counter only ever moves to a subtree boundary.
+      //      by any dive: two claims are either identical or disjoint (spec C2), never nested.
+      //    - Each settled subtree is accounted exactly once. Claims are compared for exact
+      //      (L, r) equality under `claim_lock`, and the bullet above is what makes equality
+      //      the whole test -- no claim is ever nested in another, so there is no containment
+      //      case to miss. The second dive to reach this leaf therefore loses, and only the
+      //      first one pays.
+      //    - A raise can never jump an index OUT of the subtree it settled. The claimer's own
+      //      index k satisfies L <= k (k is in the subtree) and k < counter (the counter handed
+      //      k out, and it only moves up), so the range the raise passes over, [counter, T),
+      //      lies inside [L, T) -- entirely within the settled subtree.
       //    Together: every index is either solved by the worker that took it or skipped once,
-      //    by the leftmost index of the one subtree that settled it. The equality is therefore
-      //    a property of the index protocol, not of there being a single worker. What it still
+      //    by the one claimer of the one subtree that settled it. The equality is therefore a
+      //    property of the claim protocol, not of there being a single worker. What it still
       //    needs is an uninterrupted run -- eps_solved is not incremented for a subproblem cut
-      //    short, which is why the gate asserts it only on rows that ran to the end.
-      size_t next_idx = skip_target(W.subproblem_idx, remaining_depth);
-      G.raise_next_subproblem(next_idx);
-      if(owns_skip_accounting(W.subproblem_idx, remaining_depth)) {
-        W.stats.eps_skipped_subproblems += next_idx - W.subproblem_idx;
+      //    short, which is why the gate asserts it only on rows that ran to the end -- and a
+      //    claim table that never ran out of slots, which `cpu3_claim_overflow` reports and the
+      //    gate requires to be 0.
+      if(i_claimed) {
+        const size_t L = subtree_base(W.subproblem_idx, remaining_depth);
+        const size_t T = skip_target(W.subproblem_idx, remaining_depth);
+        W.stats.eps_skipped_subproblems += T - L;
       }
     }
     else {
