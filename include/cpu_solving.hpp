@@ -20,12 +20,17 @@
 // -p N runs N search threads over that decomposition, the same flag that asks the GPU solver for
 // N blocks. The main thread is worker 0 and the other N-1 are std::threads; there are far more
 // subproblems than workers, which is what balances an irregular tree. Workers coordinate through
-// four atomics and a lock on stdout, and nothing else: the search loop itself is unaware of how
-// many of them there are.
+// a handful of atomics, a table of num_workers claim words -- written under `claim_lock`, read
+// lock-free -- and a lock on stdout. There are therefore TWO mutexes in SharedProgress, and the
+// rule that keeps them safe is that they are never held together in either direction: nothing
+// prints inside `claim_lock`, and nothing claims inside `print_lock` (spec C9, recorded on
+// `claim_lock` below). The search loop itself is unaware of how many workers there are.
 //
 // Solver state is split by write ownership:
 // SharedProblem is built once and then read only,
-// SharedProgress is the little that every search thread writes, behind atomics,
+// SharedProgress is the little that every search thread writes: behind atomics, except
+//   `current_idx`, which is plain memory serialised by `claim_lock` -- that is precisely what
+//   makes slot retirement exact (spec C4),
 // Worker holds everything one search thread mutates,
 // WorkerSlot owns the abstract domains and the allocator instances behind one Worker,
 // so the search loop is shared by every thread without a single write being shared.
@@ -44,14 +49,15 @@
 //   [L, L + 2^r) names that one single node.
 //   The dive calls SharedProgress::claim_settled for the range, only the claimer reports it, and a
 //   worker whose own index is already inside a live claim does not dive at all (eps_driver
-//   section B1). Three invariants carry that (spec 5.3), and each names what breaks it: C2, two
-//   claims are disjoint or identical and never nested, so the report test is exact equality of
-//   the packed (L, r) word and never interval containment; C6, the table holds nothing but true
-//   facts and settledness never expires, so the lock-free is_claimed read before a dive is sound
-//   in one direction only -- a claim it misses costs one wasted dive, a claim it sees is real --
-//   which is why (L, r) stays in ONE atomic word, a torn read being the one way to forge a claim
-//   and skip a live subproblem; C4, index handout and current_idx publication share one
-//   claim_lock critical section, which is what makes slot retirement exact.
+//   section B1). Spec 5.3 states nine invariants, C1 to C9; three of them are quoted here
+//   because they are the ones an edit to this file is likeliest to break, and each names what
+//   breaks it: C2, two claims are disjoint or identical and never nested, so the report test is
+//   exact equality of the packed (L, r) word and never interval containment; C6, the table holds
+//   nothing but true facts and settledness never expires, so the lock-free is_claimed read before
+//   a dive is sound in one direction only -- a claim it misses costs one wasted dive, a claim it
+//   sees is real -- which is why (L, r) stays in ONE atomic word, a torn read being the one way
+//   to forge a claim and skip a live subproblem; C4, index handout and current_idx publication
+//   share one claim_lock critical section, which is what makes slot retirement exact.
 //   The only route back to a duplicate report is the full-table fallback, which reports rather
 //   than discards -- a duplicate is the old behaviour, a lost solution would be new -- and
 //   cpu3_claim_overflow counts it: C5 proves num_workers slots always suffice, and the gates
