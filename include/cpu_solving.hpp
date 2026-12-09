@@ -1559,6 +1559,32 @@ inline void eps_driver(const SharedProblem& P, Worker& W, SharedProgress& G, CPT
   // B. One pass per subproblem this worker gets.
   while(W.subproblem_idx < num_subproblems) {
     if(worker_must_stop(W, G, cp, start)) { break; }
+
+    // B1. Drop an index whose subtree a peer has already settled and claimed the right to report
+    //     (section E). Diving to it would re-derive a node already known to be closed, throw the
+    //     result away and account nothing -- the claimer accounted the whole range [L, T) at
+    //     once, so a dropped index needs no accounting of its own here either. The GPU has no
+    //     counterpart to this because it has no claim table.
+    //
+    //     `is_claimed` is lock-free and may be stale, which is sound in one direction only (spec
+    //     C6): the table holds nothing but true facts and settledness never expires, so a claim
+    //     this read misses costs exactly one dive -- the behaviour before this skip existed --
+    //     whereas a claim it does see is always a real one. Nothing other than an `is_claimed`
+    //     answer may ever send a worker down this path: a subproblem skipped with no claim
+    //     behind it is a silently lost solution.
+    //
+    //     The next index is taken HERE, not at section G, which `continue` never reaches: it
+    //     re-tests the loop condition, so a bare `continue` would re-test the same index
+    //     forever. `at_problem_root` is deliberately left unwritten -- this runs before section C,
+    //     so the store has not moved and the flag still describes where it is: still true when
+    //     section A left it at the root, already false once a dive has dirtied it. It also runs
+    //     before the trace below, which announces a subproblem this worker does solve.
+    if(G.is_claimed(W.subproblem_idx)) {
+      G.dives_skipped.fetch_add(1, std::memory_order_relaxed);
+      W.subproblem_idx = G.take_next_subproblem(W.id);
+      continue;
+    }
+
     if(cp.config.verbose_solving >= 2) {
       std::lock_guard<std::mutex> printing(G.print_lock);
       printf("%% Worker solves subproblem num %" PRIu64 "\n",
