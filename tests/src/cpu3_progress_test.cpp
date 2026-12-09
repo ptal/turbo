@@ -301,3 +301,17 @@ TEST(SharedProgress, TakeAndPublishAreAtomicAgainstRetire) {
   const size_t highest = G.next_subproblem.load();
   EXPECT_LE(total(granted), (highest >> 2) + 1);
 }
+
+TEST(SharedProgress, ClaimOverflowStillGrantsTheClaim) {
+  // Fill every slot with a claim that a worker is parked inside, so nothing is free or
+  // retirable. The next claim has nowhere to go; it must still be granted (a duplicate report is
+  // today's behaviour, a lost solution would be new) and the overflow must be counted.
+  cpu3::SharedProgress G(num_threads);
+  for(size_t w = 0; w < num_threads; ++w) {
+    ASSERT_TRUE(G.claim_settled(100 + w * 4, 2));
+    G.current_idx_for_test(w, 100 + w * 4);
+  }
+  EXPECT_EQ(G.claim_overflow.load(), size_t{0});
+  EXPECT_TRUE(G.claim_settled(1000, 2));
+  EXPECT_EQ(G.claim_overflow.load(), size_t{1});
+}

@@ -51,6 +51,7 @@
 #define TURBO_CPU_SOLVING_HPP
 
 #include <atomic>
+#include <cassert>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
@@ -386,6 +387,9 @@ struct SharedProgress {
    *  it is legal (spec C6). The scan is exact only because `current_idx` is read under the same
    *  lock that `take_next_subproblem` writes it under. */
   bool claim_settled(size_t L, int r) {
+    // r == 0 would pack, for L == 0, to NO_CLAIM: the scan below would then match a FREE slot
+    // and answer "someone else reports" for a subtree nobody claimed -- a lost solution.
+    assert(r >= 1);
     const uint64_t word = pack_claim(L, r);
     std::lock_guard<std::mutex> guard(claim_lock);
     for(size_t i = 0; i < num_workers; ++i) {
@@ -1760,12 +1764,14 @@ void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
   cpu3::extract_best_store(P, cp, workers);
   cpu3::finalize_stats(cp, start, num_workers, num_subproblems);
   cp.print_final_solution();
-  cp.print_mzn_statistics();
   // Through Statistics::print_stat, which is public and honours `print_statistics`, so these
-  // lines need no change to statistics.hpp (shared with the GPU solver).
+  // lines need no change to statistics.hpp (shared with the GPU solver). They go BEFORE
+  // print_mzn_statistics because that call ends with `%%%mzn-stat-end`: a line printed after it
+  // would sit outside the terminated block and not reliably be read as a statistic.
   cp.stats.print_stat("cpu3_claims_lost", G.claims_lost.load());
   cp.stats.print_stat("cpu3_dives_skipped", G.dives_skipped.load());
   cp.stats.print_stat("cpu3_claim_overflow", G.claim_overflow.load());
+  cp.print_mzn_statistics();
 }
 
 #endif
