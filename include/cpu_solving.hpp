@@ -420,7 +420,18 @@ struct SharedProgress {
   bool claim_settled(size_t L, int r) {
     // r == 0 would pack, for L == 0, to NO_CLAIM: the scan below would then match a FREE slot
     // and answer "someone else reports" for a subtree nobody claimed -- a lost solution.
+    //
+    // Both guards are deliberate, and in this order. The assert is the loud one, but it is
+    // compiled out under NDEBUG, which is how every gate and every release build runs -- so in
+    // Release it cannot prevent anything. The early return is what does, and it answers the way
+    // the full-table fallback below answers: make the caller the reporter, because a duplicate
+    // report is the behaviour before this table existed and a lost solution would be new. The
+    // branch is unreachable today (both call sites sit inside `while(remaining_depth > 0)`); it
+    // exists so that hoisting a claim out of that loop is a duplicate and never a silent loss.
+    // Asserting FIRST keeps the Debug diagnostic alive: were the return placed above it, the
+    // assert would be dead code and such a hoist would go unnoticed in every build.
     assert(r >= 1);
+    if(r <= 0) { return true; }
     const uint64_t word = pack_claim(L, r);
     std::lock_guard<std::mutex> guard(claim_lock);
     for(size_t i = 0; i < num_workers; ++i) {
@@ -1613,10 +1624,21 @@ inline void eps_driver(const SharedProblem& P, Worker& W, SharedProgress& G, CPT
     //     re-tests the loop condition, so a bare `continue` would re-test the same index
     //     forever. `at_problem_root` is deliberately left unwritten -- this runs before section C,
     //     so the store has not moved and the flag still describes where it is: still true when
-    //     section A left it at the root, already false once a dive has dirtied it. It also runs
-    //     before the trace below, which announces a subproblem this worker does solve.
+    //     section A left it at the root, already false once a dive has dirtied it.
+    //
+    //     The skip is TRACED, not silent. The trace below announces every subproblem a worker
+    //     solves, so without a line here an index a worker was handed would simply vanish from
+    //     a -v -v transcript -- and that transcript is the first thing anyone debugging a
+    //     suspected lost solution reads, which is this file's anti-goal. Printing is safe here
+    //     by C9: `is_claimed` takes no lock and `take_next_subproblem` has not run yet, so
+    //     `print_lock` is taken outside every `claim_lock` critical section.
     if(G.is_claimed(W.subproblem_idx)) {
       G.dives_skipped.fetch_add(1, std::memory_order_relaxed);
+      if(cp.config.verbose_solving >= 2) {
+        std::lock_guard<std::mutex> printing(G.print_lock);
+        printf("%% Worker skips subproblem num %" PRIu64 ": settled and claimed by a peer\n",
+               static_cast<uint64_t>(W.subproblem_idx));
+      }
       W.subproblem_idx = G.take_next_subproblem(W.id);
       continue;
     }
