@@ -8,8 +8,8 @@
 #include <vector>
 #include <utility>
 
-// config.hpp reads this macro, which the turbo target defines in CMakeLists.txt (line 83) but the
-// test targets do not.
+// config.hpp reads this macro, which the turbo target defines in CMakeLists.txt but the test
+// targets do not.
 #ifndef CUDA_THREADS_PER_BLOCK
 #define CUDA_THREADS_PER_BLOCK 256
 #endif
@@ -65,7 +65,6 @@ struct Fixture {
 TEST(Cpu3Select, TieKeepsSmallestIndex) {
   // first_fail, two variables with the SAME domain size. The fold-left tournament must
   // keep the first one, because meet() returns true only on a strict improvement.
-  // This is spec gate 6.1(5), pinned directly instead of inferred from a node count.
   Fixture f({Itv(0, 5), Itv(10, 15)}, VariableOrder::FIRST_FAIL);
   int chosen = -1;
   ValueOrder vo = ValueOrder::MAX;

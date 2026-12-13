@@ -80,9 +80,9 @@ TEST(SubtreeBase, ClearsTheLowBitsAndTilesTheIndexSpace) {
   // The two properties the claim arithmetic rests on, checked with multiplication and remainder
   // instead of the shift under test. `width` is doubled rather than shifted for the same reason.
   //  - k lies inside [L, L + 2^r): the claimer's own index is in the range it inserts, which is
-  //    what keeps its slot occupied until every worker has left the range (spec C5).
+  //    what keeps its slot occupied until every worker has left the range.
   //  - L is a multiple of the width: ranges tile the index space rather than straddling each
-  //    other, which is what makes two claims identical or disjoint, never nested (spec C2).
+  //    other, which is what makes two claims identical or disjoint, never nested.
   const size_t ks[] = {0, 1, 5, 6, 255, 256, 1000, 1073741823};
   for(size_t k : ks) {
     size_t width = 2;                        // r == 1

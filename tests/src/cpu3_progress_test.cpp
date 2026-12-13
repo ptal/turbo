@@ -1,14 +1,13 @@
 // Copyright 2026 Ching-Yao Tang
 //
 // Direct tests of the state cpu3's search threads share and mutate (`SharedProgress`).
-// The end-to-end gates do run several search threads -- layer 3 at -p 2, 4 and 8, layer 4 at
-// -p 4, layer 5 up to -p 16 -- but all they can see of a lost update or a subproblem index handed
-// out twice is its effect on the solver's answer, in the runs where the race happens to fall the
-// wrong way: these tests are the only place where the atomicity of SharedProgress's operations is
-// observable directly, and the only place where the contention is forced rather than hoped for.
-// Each one therefore starts eight threads and releases them together, so that the operation under
-// test really is contended -- eight calls made one after another from one thread prove nothing
-// about a compare-and-swap loop.
+// An end-to-end run with several search threads can only see a lost update or a subproblem index
+// handed out twice through its effect on the solver's answer, and only in the runs where the race
+// happens to fall the wrong way: these tests are the only place where the atomicity of
+// SharedProgress's operations is observable directly, and the only place where the contention is
+// forced rather than hoped for. Each one therefore starts eight threads and releases them
+// together, so that the operation under test really is contended -- eight calls made one after
+// another from one thread prove nothing about a compare-and-swap loop.
 //
 // No assertion is made from a spawned thread: each thread accumulates into its own slot and
 // the main thread checks the invariants after the join.
@@ -286,21 +285,21 @@ TEST(SharedProgress, ClaimTableReusesSlotsInSteadyState) {
   for(size_t i = 0; i < claims; ++i) { if(G.claim_settled(i * 4, 2)) { ++granted; } }
   EXPECT_EQ(granted, claims);
   EXPECT_EQ(G.claim_overflow.load(), size_t{0});
-  // Spec 6.2's third assertion: no OCCUPIED claim was retired along the way. [0, 4) and [4, 8)
-  // are occupied for the whole run by current_idx 0..3 and 4..7, so both must still be in the
-  // table after 10x num_threads inserts have swept through it.
+  // No OCCUPIED claim was retired along the way. [0, 4) and [4, 8) are occupied for the whole
+  // run by current_idx 0..3 and 4..7, so both must still be in the table after 10x num_threads
+  // inserts have swept through it.
   EXPECT_TRUE(G.is_claimed(0));
   EXPECT_TRUE(G.is_claimed(5));
   // The table remembers what it has just stored. It must NOT be asserted to remember all of
-  // them: forgetting an old claim is legal by design (spec C6), which is the whole reason the
-  // slots are reusable. Only an evicted-too-early claim is a defect, and
-  // RetirementNeverDropsAnOccupiedClaim is what pins that.
+  // them: forgetting an old claim is deliberate, and is the whole reason the slots are reusable.
+  // Only an evicted-too-early claim is a defect, and RetirementNeverDropsAnOccupiedClaim is what
+  // pins that.
   EXPECT_FALSE(G.claim_settled((claims - 1) * 4, 2));
 }
 
 TEST(SharedProgress, TakeAndPublishAreAtomicAgainstRetire) {
-  // The regression test for C4. Eight threads alternate taking indices and claiming the
-  // subtree their index falls in. If a take could publish late, a live claim would look
+  // Eight threads alternate taking indices and claiming the subtree their index falls in. If a
+  // take could publish its index late, a live claim would look
   // retirable, get overwritten, and be granted a second time.
   cpu3::SharedProgress G(num_threads);
   // The L of every grant, not just how many: a count is what let this test pass the defect it
@@ -321,8 +320,8 @@ TEST(SharedProgress, TakeAndPublishAreAtomicAgainstRetire) {
   std::sort(all.begin(), all.end());
   // The assertion, exact: pooled over the threads, no aligned 4-wide subtree was granted twice.
   // This was a bound with slack in it -- `total(granted) <= (highest >> 2) + 1`, worth about two
-  // spare grants -- which a SINGLE double grant passes. The spec does not accept a rare
-  // duplicate: G1 demands structural exactness, so the tolerance has to be zero.
+  // spare grants -- which a SINGLE double grant passes. A rare duplicate is exactly the defect
+  // the claim table exists to rule out, so the tolerance has to be zero.
   size_t granted_twice = 0;
   for(size_t i = 1; i < all.size(); ++i) {
     if(all[i] == all[i - 1]) { ++granted_twice; }
