@@ -62,11 +62,11 @@ namespace {
   }
 }
 
-/** The floor and Euclidean divisions of non-negative numbers are truncated divisions. */
+/** The truncated and Euclidean divisions of non-negative numbers are floor divisions. */
 TEST(Simplifier, DivisionOfNonNegativeNumbers) {
   for(const char* div : {"int_tdiv", "int_fdiv", "int_ediv"}) {
-    EXPECT_EQ(simplify_division(div, "0..10", "0..5").op, sig::ZTDIV) << div;
-    EXPECT_EQ(simplify_division(div, "3..10", "2..5").op, sig::ZTDIV) << div;
+    EXPECT_EQ(simplify_division(div, "0..10", "0..5").op, sig::ZFDIV) << div;
+    EXPECT_EQ(simplify_division(div, "3..10", "2..5").op, sig::ZFDIV) << div;
   }
   EXPECT_EQ(simplify_division("int_cdiv", "0..10", "2..5").op, sig::ZCDIV);
   for(auto [dom_y, dom_z] : {std::pair{"-1..10", "2..5"}, std::pair{"0..10", "-1..5"}, std::pair{"-10..-1", "-5..-1"}}) {
@@ -88,8 +88,8 @@ TEST(Simplifier, DivisionByOne) {
 TEST(Simplifier, DivisionsAgreeOnNonNegativeNumbers) {
   for(int y = 0; y <= 50; ++y) {
     for(int z = 1; z <= 50; ++z) {
-      EXPECT_EQ(battery::fdiv(y, z), battery::tdiv(y, z));
-      EXPECT_EQ(battery::ediv(y, z), battery::tdiv(y, z));
+      EXPECT_EQ(battery::tdiv(y, z), battery::fdiv(y, z));
+      EXPECT_EQ(battery::ediv(y, z), battery::fdiv(y, z));
     }
   }
 }
