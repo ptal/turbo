@@ -52,7 +52,7 @@ using namespace lala;
 #else
   #error "Invalid value for TURBO_ITV_BITS: must be 16, 32 or 64."
 #endif
-using Itv = ZInterval<bound_value_type, battery::local_memory>;
+using Itv = ZInterval<bound_value_type>;
 
 static std::atomic<bool> got_signal;
 static void (*prev_sigint)(int);
