@@ -62,17 +62,19 @@ namespace {
   }
 }
 
-/** The truncated and Euclidean divisions of non-negative numbers are floor divisions. */
-TEST(Simplifier, DivisionOfNonNegativeNumbers) {
+/** The Euclidean division by a non-negative number is a floor division, and the truncated division too if the dividend is non-negative. */
+TEST(Simplifier, RewriteIntoFloorDivision) {
   for(const char* div : {"int_tdiv", "int_fdiv", "int_ediv"}) {
     EXPECT_EQ(simplify_division(div, "0..10", "0..5").op, sig::ZFDIV) << div;
     EXPECT_EQ(simplify_division(div, "3..10", "2..5").op, sig::ZFDIV) << div;
   }
   EXPECT_EQ(simplify_division("int_cdiv", "0..10", "2..5").op, sig::ZCDIV);
+  EXPECT_EQ(simplify_division("int_ediv", "-10..10", "0..5").op, sig::ZFDIV);
+  EXPECT_EQ(simplify_division("int_ediv", "-10..-1", "1..5").op, sig::ZFDIV);
   for(auto [dom_y, dom_z] : {std::pair{"-1..10", "2..5"}, std::pair{"0..10", "-1..5"}, std::pair{"-10..-1", "-5..-1"}}) {
     EXPECT_EQ(simplify_division("int_tdiv", dom_y, dom_z).op, sig::ZTDIV);
     EXPECT_EQ(simplify_division("int_fdiv", dom_y, dom_z).op, sig::ZFDIV);
-    EXPECT_EQ(simplify_division("int_ediv", dom_y, dom_z).op, sig::ZEDIV);
+    EXPECT_EQ(simplify_division("int_ediv", dom_y, dom_z).op, dom_z[0] == '-' ? sig::ZEDIV : sig::ZFDIV);
     EXPECT_EQ(simplify_division("int_cdiv", dom_y, dom_z).op, sig::ZCDIV);
   }
 }
@@ -84,11 +86,11 @@ TEST(Simplifier, DivisionByOne) {
   }
 }
 
-/** The rewriting is only correct if the divisions agree on the non-negative numbers. */
-TEST(Simplifier, DivisionsAgreeOnNonNegativeNumbers) {
-  for(int y = 0; y <= 50; ++y) {
+/** The rewriting is only correct if the divisions agree. */
+TEST(Simplifier, DivisionsAgree) {
+  for(int y = -50; y <= 50; ++y) {
     for(int z = 1; z <= 50; ++z) {
-      EXPECT_EQ(battery::tdiv(y, z), battery::fdiv(y, z));
+      if(y >= 0) { EXPECT_EQ(battery::tdiv(y, z), battery::fdiv(y, z)); }
       EXPECT_EQ(battery::ediv(y, z), battery::fdiv(y, z));
     }
   }
