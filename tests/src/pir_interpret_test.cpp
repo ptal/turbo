@@ -927,8 +927,8 @@ TEST(PIRTest, InfiniteDomain2) {
 }
 
 namespace {
-  template <PIRLang L>
-  using LPIR = PIR<IStore, standard_allocator, L>;
+  template <PIRLang PL>
+  using LPIR = PIR<IStore, standard_allocator, PL>;
 
   /** A PIR with the constraints `X = Y <op> Z` for each `op`, over the variables `X`, `Y` and `Z` of domains `x`, `y` and `z`. */
   IPIR pir_of(const std::vector<PIROp>& ops, Itv x, Itv y, Itv z) {
@@ -962,14 +962,14 @@ namespace {
     return res;
   }
 
-  /** Propagating and asking the constraint of `pir` must give the same results in the language `L` and in `PIRLang::FULL`. */
-  template <PIRLang L>
+  /** Propagating and asking the constraint of `pir` must give the same results in the language `PL` and in `PIRLang::FULL`. */
+  template <PIRLang PL>
   bool same_as_full(const IPIR& pir) {
-    EXPECT_TRUE(pir.smallest_language() <= L);
+    EXPECT_TRUE(pir.smallest_language() <= PL);
     AbstractDeps<standard_allocator> deps_full(standard_allocator{});
     AbstractDeps<standard_allocator> deps_lang(standard_allocator{});
     IPIR full(pir, deps_full);
-    LPIR<L> lang(pir, deps_lang);
+    LPIR<PL> lang(pir, deps_lang);
     if(full.num_deductions() != lang.num_deductions()) { return false; }
     // Two iterations: the first one narrows the domains, on which the second one is applied.
     for(int iter = 0; iter < 2; ++iter) {
