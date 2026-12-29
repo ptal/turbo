@@ -9,7 +9,7 @@
 #include <algorithm>
 
 void usage_and_exit(const std::string& program_name) {
-  std::cout << "usage: " << program_name << " [-t 2000] [-a] [-n 10] [-i] [-f] [-s] [-v] [-p <i>] [-arch barebones] [-p 48] [-or 48] [-sub 12] [-stack 100] [-fp <ac1|wac1>] [-wac1_threshold 0] [-dump_preprocessed_tcn path.tcn] [-eps_var_order <input_order|first_fail|anti_first_fail|smallest|largest>] [-eps_value_order <min|max|split|reverse_split>] [-seed 0] [-network_analysis] [-cutnodes 0] [-maxdepth 10000] [-disable_simplify] [-globalmem] [-version 1.0.0] [xcsp3instance.xml | fzninstance.fzn | instance.tcn]" << std::endl;
+  std::cout << "usage: " << program_name << " [-t 2000] [-a] [-n 10] [-i] [-f] [-s] [-v] [-p <i>] [-arch barebones] [-p 48] [-or 48] [-sub 12] [-stack 100] [-fp <ac1|wac1>] [-wac1_threshold 0] [-dump_preprocessed_tcn path.tcn] [-eps_var_order <input_order|first_fail|anti_first_fail|smallest|largest>] [-eps_value_order <min|max|split|reverse_split>] [-seed 0] [-network_analysis] [-cutnodes 0] [-maxdepth 10000] [-disable_simplify] [-globalmem] [-pir_language <auto|nodiv_nomod|cp|full>] [-version 1.0.0] [xcsp3instance.xml | fzninstance.fzn | instance.tcn]" << std::endl;
   std::cout << "\t-t 2000: Run the solver with a timeout of 2000 milliseconds." << std::endl;
   std::cout << "\t-timeout 2000: Same as -t, but if both -t and -timeout are specified, -timeout overrides -t." << std::endl;
   std::cout << "\t-a: Instructs the solver to report all solutions in the case of satisfaction problems, or print intermediate solutions of increasing quality in the case of optimisation problems." << std::endl;
@@ -41,6 +41,10 @@ void usage_and_exit(const std::string& program_name) {
   std::cout << "Benchmarking options (should normally not be used):" << std::endl;
   std::cout << "\t-disable_simplify: Disable the simplification step." << std::endl;
   std::cout << "\t-globalmem: Store all data abstract elements in the global memory and do not try to optimise using shared memory." << std::endl;
+  std::cout << "\t-pir_language <auto|nodiv_nomod|cp|full>: Choose the operators supported by the solving kernel (default: auto, the smallest language supporting the problem):" << std::endl;
+  std::cout << "\t\t nodiv_nomod: No division." << std::endl;
+  std::cout << "\t\t cp: Only the truncated division with a non-negative divisor." << std::endl;
+  std::cout << "\t\t full: All divisions." << std::endl;
   exit(EXIT_FAILURE);
 }
 
@@ -204,6 +208,14 @@ Configuration<battery::standard_allocator> parse_args(int argc, char** argv) {
   if(eps_var_order.empty() != eps_value_order.empty()) {
     printf("-eps_var_order and -eps_value_order must be specified together.\n");
     exit(EXIT_FAILURE);
+  }
+  std::string pir_language;
+  if(input.read_string("-pir_language", pir_language)) {
+    if(pir_language != "auto" && pir_language != "nodiv_nomod" && pir_language != "cp" && pir_language != "full") {
+      std::cerr << "Unknown language -pir_language " << pir_language << std::endl;
+      exit(EXIT_FAILURE);
+    }
+    config.pir_language = battery::string<battery::standard_allocator>(pir_language.data());
   }
   std::string version;
   if(input.read_string("-version", version)) {

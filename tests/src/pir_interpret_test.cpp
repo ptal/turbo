@@ -925,3 +925,116 @@ TEST(PIRTest, InfiniteDomain2) {
   interpret_must_succeed<IKind::TELL>("constraint int_eq(b, 0);", pir, env);
   deduce_and_test(pir, 1, {Itv::top(), Itv(0,0)}, {Itv(6, Itv::ub_type::top()), Itv(0,0)}, true);
 }
+
+namespace {
+  template <PIRLang L>
+  using LPIR = PIR<IStore, standard_allocator, L>;
+
+  /** A PIR with the constraints `X = Y <op> Z` for each `op`, over the variables `X`, `Y` and `Z` of domains `x`, `y` and `z`. */
+  IPIR pir_of(const std::vector<PIROp>& ops, Itv x, Itv y, Itv z) {
+    auto store = battery::allocate_shared<IStore, standard_allocator>(standard_allocator{}, 3);
+    store->embed(0, x);
+    store->embed(1, y);
+    store->embed(2, z);
+    IPIR pir(store);
+    typename IPIR::template tell_type<standard_allocator> tell;
+    for(PIROp op : ops) {
+      bytecode_type bytecode;
+      bytecode.op = op;
+      bytecode.x = 0;
+      bytecode.y = 1;
+      bytecode.z = 2;
+      tell.bytecodes.push_back(bytecode);
+    }
+    pir.deduce(tell);
+    return pir;
+  }
+
+  /** All the intervals in [l, u], and an empty one. */
+  std::vector<Itv> intervals_in(int l, int u) {
+    std::vector<Itv> res;
+    res.push_back(Itv(u, l - 1));
+    for(int i = l; i <= u; ++i) {
+      for(int j = i; j <= u; ++j) {
+        res.push_back(Itv(i, j));
+      }
+    }
+    return res;
+  }
+
+  /** Propagating and asking the constraint of `pir` must give the same results in the language `L` and in `PIRLang::FULL`. */
+  template <PIRLang L>
+  bool same_as_full(const IPIR& pir) {
+    EXPECT_TRUE(pir.smallest_language() <= L);
+    AbstractDeps<standard_allocator> deps_full(standard_allocator{});
+    AbstractDeps<standard_allocator> deps_lang(standard_allocator{});
+    IPIR full(pir, deps_full);
+    LPIR<L> lang(pir, deps_lang);
+    if(full.num_deductions() != lang.num_deductions()) { return false; }
+    // Two iterations: the first one narrows the domains, on which the second one is applied.
+    for(int iter = 0; iter < 2; ++iter) {
+      if(full.is_bot() != lang.is_bot()) { return false; }
+      if(!full.is_bot() && full.ask(0) != lang.ask(0)) { return false; }
+      if(full.deduce(0) != lang.deduce(0)) { return false; }
+      if(full.is_bot() != lang.is_bot()) { return false; }
+      for(int i = 0; !full.is_bot() && i < 3; ++i) {
+        if(full[i] != lang[i]) { return false; }
+      }
+    }
+    return true;
+  }
+}
+
+/** On a non-negative divisor, the truncated division of the language `CP` is as precise as the general one. */
+TEST(PIRLangTest, CPTruncatedDivision) {
+  int checked = 0;
+  for(Itv z : intervals_in(0, 4)) {
+    for(Itv y : intervals_in(-6, 6)) {
+      for(Itv x : intervals_in(-4, 4)) {
+        ASSERT_TRUE(same_as_full<PIRLang::CP>(pir_of({PIROp::ZTDIV}, x, y, z)))
+          << std::format("x=[{},{}] y=[{},{}] z=[{},{}]", x.lb().load(), x.ub().load(), y.lb().load(), y.ub().load(), z.lb().load(), z.ub().load());
+        ++checked;
+      }
+    }
+  }
+  EXPECT_EQ(checked, 16 * 92 * 46);
+  // Infinite bounds.
+  for(Itv z : {Itv(0, Itv::ub_type::top()), Itv(1, Itv::ub_type::top()), Itv(0, 3)}) {
+    for(Itv y : {Itv::top(), Itv(-7, Itv::ub_type::top()), Itv(Itv::lb_type::top(), 7), Itv(-7, 7)}) {
+      for(Itv x : {Itv::top(), Itv(2, Itv::ub_type::top()), Itv(Itv::lb_type::top(), -2), Itv(-2, 3)}) {
+        EXPECT_TRUE(same_as_full<PIRLang::CP>(pir_of({PIROp::ZTDIV}, x, y, z)));
+      }
+    }
+  }
+}
+
+TEST(PIRLangTest, SameWithoutDivision) {
+  for(PIROp op : {PIROp::ZADD, PIROp::ZMUL, PIROp::ZMIN, PIROp::ZMAX, PIROp::ZEQ, PIROp::ZLEQ}) {
+    for(Itv z : intervals_in(-2, 2)) {
+      for(Itv y : intervals_in(-2, 2)) {
+        for(Itv x : intervals_in(-3, 3)) {
+          IPIR pir = pir_of({op}, x, y, z);
+          ASSERT_TRUE(same_as_full<PIRLang::NODIV_NOMOD>(pir));
+          ASSERT_TRUE(same_as_full<PIRLang::CP>(pir));
+        }
+      }
+    }
+  }
+}
+
+TEST(PIRLangTest, SmallestLanguage) {
+  Itv xy(-10, 10);
+  auto lang = [&](const std::vector<PIROp>& ops, Itv z) { return pir_of(ops, xy, xy, z).smallest_language(); };
+  EXPECT_EQ(lang({}, xy), PIRLang::NODIV_NOMOD);
+  EXPECT_EQ(lang({PIROp::ZADD, PIROp::ZMUL, PIROp::ZMIN, PIROp::ZMAX, PIROp::ZEQ, PIROp::ZLEQ}, xy), PIRLang::NODIV_NOMOD);
+  EXPECT_EQ(lang({PIROp::ZTDIV}, Itv(0, 5)), PIRLang::CP);
+  EXPECT_EQ(lang({PIROp::ZTDIV}, Itv(1, 5)), PIRLang::CP);
+  EXPECT_EQ(lang({PIROp::ZTDIV}, Itv(1, Itv::ub_type::top())), PIRLang::CP);
+  EXPECT_EQ(lang({PIROp::ZTDIV}, Itv(-1, 5)), PIRLang::FULL);
+  EXPECT_EQ(lang({PIROp::ZTDIV}, Itv(-5, -1)), PIRLang::FULL);
+  EXPECT_EQ(lang({PIROp::ZTDIV}, Itv::top()), PIRLang::FULL);
+  for(PIROp op : {PIROp::ZFDIV, PIROp::ZCDIV, PIROp::ZEDIV}) {
+    EXPECT_EQ(lang({op}, Itv(1, 5)), PIRLang::FULL);
+    EXPECT_EQ(lang({PIROp::ZADD, PIROp::ZTDIV, op}, Itv(1, 5)), PIRLang::FULL);
+  }
+}

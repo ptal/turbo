@@ -53,6 +53,7 @@ struct Configuration {
   battery::string<allocator_type> dump_preprocessed_tcn;
   battery::string<allocator_type> eps_var_order;
   battery::string<allocator_type> eps_value_order;
+  battery::string<allocator_type> pir_language; // "auto", or the name of a language (see `PIRLang` in lala-pc).
   battery::string<allocator_type> problem_path;
   battery::string<allocator_type> version;
   battery::string<allocator_type> hardware;
@@ -87,6 +88,7 @@ struct Configuration {
     dump_preprocessed_tcn(alloc),
     eps_value_order("default", alloc),
     eps_var_order("default", alloc),
+    pir_language("auto", alloc),
     problem_path(alloc),
     version(alloc),
     hardware(alloc)
@@ -120,6 +122,7 @@ struct Configuration {
     dump_preprocessed_tcn(other.dump_preprocessed_tcn, alloc),
     eps_var_order(other.eps_var_order, alloc),
     eps_value_order(other.eps_value_order, alloc),
+    pir_language(other.pir_language, alloc),
     problem_path(other.problem_path, alloc),
     version(other.version, alloc),
     hardware(other.hardware, alloc)
@@ -150,6 +153,7 @@ struct Configuration {
     dump_preprocessed_tcn = other.dump_preprocessed_tcn;
     eps_var_order = other.eps_var_order;
     eps_value_order = other.eps_value_order;
+    pir_language = other.pir_language;
     problem_path = other.problem_path;
     version = other.version;
     hardware = other.hardware;
@@ -184,6 +188,7 @@ struct Configuration {
     printf("-seed %" PRIu64 " ", seed);
     printf("-eps_var_order %s ", eps_var_order.data());
     printf("-eps_value_order %s ", eps_value_order.data());
+    printf("-pir_language %s ", pir_language.data());
     if(version.size() != 0) {
       printf("-version %s ", version.data());
     }
