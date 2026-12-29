@@ -985,13 +985,13 @@ namespace {
   }
 }
 
-/** On a non-negative divisor, the truncated division of the language `CP` is as precise as the general one. */
-TEST(PIRLangTest, CPTruncatedDivision) {
+/** On a non-negative divisor, the floor division of the language `CP` is as precise as the general one. */
+TEST(PIRLangTest, CPFloorDivision) {
   int checked = 0;
   for(Itv z : intervals_in(0, 4)) {
     for(Itv y : intervals_in(-6, 6)) {
       for(Itv x : intervals_in(-4, 4)) {
-        ASSERT_TRUE(same_as_full<PIRLang::CP>(pir_of({PIROp::ZTDIV}, x, y, z)))
+        ASSERT_TRUE(same_as_full<PIRLang::CP>(pir_of({PIROp::ZFDIV}, x, y, z)))
           << std::format("x=[{},{}] y=[{},{}] z=[{},{}]", x.lb().load(), x.ub().load(), y.lb().load(), y.ub().load(), z.lb().load(), z.ub().load());
         ++checked;
       }
@@ -1002,7 +1002,7 @@ TEST(PIRLangTest, CPTruncatedDivision) {
   for(Itv z : {Itv(0, Itv::ub_type::top()), Itv(1, Itv::ub_type::top()), Itv(0, 3)}) {
     for(Itv y : {Itv::top(), Itv(-7, Itv::ub_type::top()), Itv(Itv::lb_type::top(), 7), Itv(-7, 7)}) {
       for(Itv x : {Itv::top(), Itv(2, Itv::ub_type::top()), Itv(Itv::lb_type::top(), -2), Itv(-2, 3)}) {
-        EXPECT_TRUE(same_as_full<PIRLang::CP>(pir_of({PIROp::ZTDIV}, x, y, z)));
+        EXPECT_TRUE(same_as_full<PIRLang::CP>(pir_of({PIROp::ZFDIV}, x, y, z)));
       }
     }
   }
@@ -1030,17 +1030,17 @@ TEST(PIRLangTest, SmallestLanguage) {
   EXPECT_EQ(lang({PIROp::ZADD, PIROp::ZMIN, PIROp::ZMAX, PIROp::ZEQ, PIROp::ZLEQ}, xy), PIRLang::NODIV_NOMOD_NOMUL);
   EXPECT_EQ(lang({PIROp::ZMUL}, xy), PIRLang::NODIV_NOMOD);
   // The order of the operators does not matter.
-  EXPECT_EQ(lang({PIROp::ZMUL, PIROp::ZTDIV}, Itv(1, 5)), PIRLang::CP);
-  EXPECT_EQ(lang({PIROp::ZTDIV, PIROp::ZMUL}, Itv(1, 5)), PIRLang::CP);
+  EXPECT_EQ(lang({PIROp::ZMUL, PIROp::ZFDIV}, Itv(1, 5)), PIRLang::CP);
+  EXPECT_EQ(lang({PIROp::ZFDIV, PIROp::ZMUL}, Itv(1, 5)), PIRLang::CP);
   EXPECT_EQ(lang({PIROp::ZADD, PIROp::ZMUL, PIROp::ZMIN, PIROp::ZMAX, PIROp::ZEQ, PIROp::ZLEQ}, xy), PIRLang::NODIV_NOMOD);
-  EXPECT_EQ(lang({PIROp::ZTDIV}, Itv(0, 5)), PIRLang::CP);
-  EXPECT_EQ(lang({PIROp::ZTDIV}, Itv(1, 5)), PIRLang::CP);
-  EXPECT_EQ(lang({PIROp::ZTDIV}, Itv(1, Itv::ub_type::top())), PIRLang::CP);
-  EXPECT_EQ(lang({PIROp::ZTDIV}, Itv(-1, 5)), PIRLang::FULL);
-  EXPECT_EQ(lang({PIROp::ZTDIV}, Itv(-5, -1)), PIRLang::FULL);
-  EXPECT_EQ(lang({PIROp::ZTDIV}, Itv::top()), PIRLang::FULL);
-  for(PIROp op : {PIROp::ZFDIV, PIROp::ZCDIV, PIROp::ZEDIV}) {
+  EXPECT_EQ(lang({PIROp::ZFDIV}, Itv(0, 5)), PIRLang::CP);
+  EXPECT_EQ(lang({PIROp::ZFDIV}, Itv(1, 5)), PIRLang::CP);
+  EXPECT_EQ(lang({PIROp::ZFDIV}, Itv(1, Itv::ub_type::top())), PIRLang::CP);
+  EXPECT_EQ(lang({PIROp::ZFDIV}, Itv(-1, 5)), PIRLang::FULL);
+  EXPECT_EQ(lang({PIROp::ZFDIV}, Itv(-5, -1)), PIRLang::FULL);
+  EXPECT_EQ(lang({PIROp::ZFDIV}, Itv::top()), PIRLang::FULL);
+  for(PIROp op : {PIROp::ZTDIV, PIROp::ZCDIV, PIROp::ZEDIV}) {
     EXPECT_EQ(lang({op}, Itv(1, 5)), PIRLang::FULL);
-    EXPECT_EQ(lang({PIROp::ZADD, PIROp::ZTDIV, op}, Itv(1, 5)), PIRLang::FULL);
+    EXPECT_EQ(lang({PIROp::ZADD, PIROp::ZFDIV, op}, Itv(1, 5)), PIRLang::FULL);
   }
 }

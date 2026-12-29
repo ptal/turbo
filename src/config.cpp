@@ -44,7 +44,7 @@ void usage_and_exit(const std::string& program_name) {
   std::cout << "\t-pir_language <auto|nodiv_nomod_nomul|nodiv_nomod|cp|full>: Choose the operators supported by the solving kernel (default: auto, the smallest language supporting the problem):" << std::endl;
   std::cout << "\t\t nodiv_nomod_nomul: No division and no multiplication." << std::endl;
   std::cout << "\t\t nodiv_nomod: No division." << std::endl;
-  std::cout << "\t\t cp: Only the truncated division with a non-negative divisor." << std::endl;
+  std::cout << "\t\t cp: Only the floor division with a non-negative divisor." << std::endl;
   std::cout << "\t\t full: All divisions." << std::endl;
   exit(EXIT_FAILURE);
 }
