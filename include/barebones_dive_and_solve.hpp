@@ -499,6 +499,7 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
   PIRLang lang = choose_pir_language(cp);
   cp.stats.print_stat("pir_language", name_of_pir_lang(lang));
   switch(lang) {
+    case PIRLang::NODIV_NOMOD_NOMUL: solve<PIRLang::NODIV_NOMOD_NOMUL>(cp, start); break;
     case PIRLang::NODIV_NOMOD: solve<PIRLang::NODIV_NOMOD>(cp, start); break;
     case PIRLang::CP: solve<PIRLang::CP>(cp, start); break;
     case PIRLang::FULL: solve<PIRLang::FULL>(cp, start); break;
@@ -512,7 +513,7 @@ PIRLang choose_pir_language(const CP<Itv>& cp) {
   if(cp.config.pir_language == "auto") {
     return smallest;
   }
-  for(PIRLang lang : {PIRLang::NODIV_NOMOD, PIRLang::CP, PIRLang::FULL}) {
+  for(PIRLang lang : {PIRLang::NODIV_NOMOD_NOMUL, PIRLang::NODIV_NOMOD, PIRLang::CP, PIRLang::FULL}) {
     if(cp.config.pir_language == name_of_pir_lang(lang)) {
       if(lang < smallest) {
         std::cerr << "The language `-pir_language " << name_of_pir_lang(lang) << "` does not support this problem, which needs at least `" << name_of_pir_lang(smallest) << "`." << std::endl;

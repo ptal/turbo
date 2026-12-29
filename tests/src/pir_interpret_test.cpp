@@ -1014,6 +1014,7 @@ TEST(PIRLangTest, SameWithoutDivision) {
       for(Itv y : intervals_in(-2, 2)) {
         for(Itv x : intervals_in(-3, 3)) {
           IPIR pir = pir_of({op}, x, y, z);
+          if(op != PIROp::ZMUL) { ASSERT_TRUE(same_as_full<PIRLang::NODIV_NOMOD_NOMUL>(pir)); }
           ASSERT_TRUE(same_as_full<PIRLang::NODIV_NOMOD>(pir));
           ASSERT_TRUE(same_as_full<PIRLang::CP>(pir));
         }
@@ -1025,7 +1026,12 @@ TEST(PIRLangTest, SameWithoutDivision) {
 TEST(PIRLangTest, SmallestLanguage) {
   Itv xy(-10, 10);
   auto lang = [&](const std::vector<PIROp>& ops, Itv z) { return pir_of(ops, xy, xy, z).smallest_language(); };
-  EXPECT_EQ(lang({}, xy), PIRLang::NODIV_NOMOD);
+  EXPECT_EQ(lang({}, xy), PIRLang::NODIV_NOMOD_NOMUL);
+  EXPECT_EQ(lang({PIROp::ZADD, PIROp::ZMIN, PIROp::ZMAX, PIROp::ZEQ, PIROp::ZLEQ}, xy), PIRLang::NODIV_NOMOD_NOMUL);
+  EXPECT_EQ(lang({PIROp::ZMUL}, xy), PIRLang::NODIV_NOMOD);
+  // The order of the operators does not matter.
+  EXPECT_EQ(lang({PIROp::ZMUL, PIROp::ZTDIV}, Itv(1, 5)), PIRLang::CP);
+  EXPECT_EQ(lang({PIROp::ZTDIV, PIROp::ZMUL}, Itv(1, 5)), PIRLang::CP);
   EXPECT_EQ(lang({PIROp::ZADD, PIROp::ZMUL, PIROp::ZMIN, PIROp::ZMAX, PIROp::ZEQ, PIROp::ZLEQ}, xy), PIRLang::NODIV_NOMOD);
   EXPECT_EQ(lang({PIROp::ZTDIV}, Itv(0, 5)), PIRLang::CP);
   EXPECT_EQ(lang({PIROp::ZTDIV}, Itv(1, 5)), PIRLang::CP);
