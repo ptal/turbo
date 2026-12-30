@@ -5,7 +5,10 @@
 
 #include "battery/allocator.hpp"
 #include "battery/string.hpp"
+#include "battery/utility.hpp"
+#include <cassert>
 #include <cinttypes>
+#include <limits>
 #include <optional>
 
 #ifdef __CUDACC__
@@ -26,6 +29,28 @@ enum class InputFormat {
   FLATZINC,
   TCN
 };
+
+/** The abstract universe of the variables during the solving (see `select_universe`), from the lightest to the heaviest. */
+enum class UniverseKind {
+  /** 32-bit intervals with bounded arithmetic: no infinity and no overflow check. */
+  B32,
+  /** 32-bit intervals with infinity arithmetic: an overflow is saturated to an infinite bound. */
+  INF32,
+  /** 64-bit intervals with infinity arithmetic: always used during preprocessing. */
+  INF64,
+  /** Select the lightest universe that is sound for the instance. */
+  AUTO
+};
+
+CUDA inline const char* name_of_universe(UniverseKind universe) {
+  switch(universe) {
+    case UniverseKind::B32: return "b32";
+    case UniverseKind::INF32: return "inf32";
+    case UniverseKind::INF64: return "inf64";
+    case UniverseKind::AUTO: return "auto";
+    default: assert(0); return "Unknown";
+  }
+}
 
 template<class Allocator>
 struct Configuration {
@@ -49,6 +74,7 @@ struct Configuration {
   Arch arch;
   FixpointKind fixpoint;
   size_t wac1_threshold;
+  UniverseKind universe;
   size_t seed;
   battery::string<allocator_type> dump_preprocessed_tcn;
   battery::string<allocator_type> eps_var_order;
@@ -83,6 +109,7 @@ struct Configuration {
       #endif
     ),
     wac1_threshold(0),
+    universe(UniverseKind::AUTO),
     seed(0),
     dump_preprocessed_tcn(alloc),
     eps_value_order("default", alloc),
@@ -116,6 +143,7 @@ struct Configuration {
     arch(other.arch),
     fixpoint(other.fixpoint),
     wac1_threshold(other.wac1_threshold),
+    universe(other.universe),
     seed(other.seed),
     dump_preprocessed_tcn(other.dump_preprocessed_tcn, alloc),
     eps_var_order(other.eps_var_order, alloc),
@@ -146,6 +174,7 @@ struct Configuration {
     arch = other.arch;
     fixpoint = other.fixpoint;
     wac1_threshold = other.wac1_threshold;
+    universe = other.universe;
     seed = other.seed;
     dump_preprocessed_tcn = other.dump_preprocessed_tcn;
     eps_var_order = other.eps_var_order;
@@ -178,6 +207,7 @@ struct Configuration {
     if(fixpoint == FixpointKind::WAC1) {
       printf("-wac1_threshold %" PRIu64 " ", wac1_threshold);
     }
+    printf("-universe %s ", name_of_universe(universe));
     if(dump_preprocessed_tcn.size() != 0) {
       printf("-dump_preprocessed_tcn %s ", dump_preprocessed_tcn.data());
     }

@@ -338,8 +338,8 @@ template <class VT, class Mem>
 struct lattice_properties<UB<VT, Mem>> : lattice_properties<LB<VT, Mem>> {};
 
 /** An interval does not preserve joins: the join of two intervals over-approximates their union. */
-template <class VT, class Mem>
-struct lattice_properties<ZInterval<VT, Mem>> {
+template <class VT, class Arith, class Mem>
+struct lattice_properties<ZInterval<VT, Arith, Mem>> {
   constexpr static const bool is_abstract_universe = true;
   constexpr static const bool preserve_bot = true;
   constexpr static const bool preserve_top = true;
@@ -822,9 +822,9 @@ CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Term term, const En
 
 /** Support the same language as the two bounds, and more:
  *    * `var x:B` is interpreted as the interval `[0..1]`. */
-template<bool diagnose = false, class FAlloc, class Env, class VT, class Mem>
-CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Term term, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
-  using A = ZInterval<VT, Mem>;
+template<bool diagnose = false, class FAlloc, class Env, class VT, class Arith, class Mem>
+CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Term term, const Env& env, ZInterval<VT, Arith, Mem>& k, IDiagnostics& diagnostics) {
+  using A = ZInterval<VT, Arith, Mem>;
   using basic_type = typename A::basic_type;
   const char* name = A::name;
   if(arena.is_exists(term)) {
@@ -846,9 +846,9 @@ CUDA NI bool interpret_tell_in(const FormulaArena<FAlloc>& arena, Term term, con
  *    * `x != k` is under-approximated by interpreting `x != k` in the lower bound.
  *    * `x == k` is interpreted by over-approximating `x == k` in both bounds and then verifying both bounds are the same.
  *    * `x in {[l..u]}` is interpreted by under-approximating `x >= l` and `x <= u`. */
-template<bool diagnose = false, class FAlloc, class Env, class VT, class Mem>
-CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Term term, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
-  using A = ZInterval<VT, Mem>;
+template<bool diagnose = false, class FAlloc, class Env, class VT, class Arith, class Mem>
+CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Term term, const Env& env, ZInterval<VT, Arith, Mem>& k, IDiagnostics& diagnostics) {
+  using A = ZInterval<VT, Arith, Mem>;
   using basic_type = typename A::basic_type;
   const char* name = A::name;
   basic_type itv = basic_type::top();
@@ -893,8 +893,8 @@ CUDA NI bool interpret_ask_in(const FormulaArena<FAlloc>& arena, Term term, cons
        r));
 }
 
-template<IKind kind, bool diagnose = false, class FAlloc, class Env, class VT, class Mem>
-CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Term term, const Env& env, ZInterval<VT, Mem>& k, IDiagnostics& diagnostics) {
+template<IKind kind, bool diagnose = false, class FAlloc, class Env, class VT, class Arith, class Mem>
+CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Term term, const Env& env, ZInterval<VT, Arith, Mem>& k, IDiagnostics& diagnostics) {
   if constexpr(kind == IKind::ASK) {
     return interpret_ask_in<diagnose>(arena, term, env, k, diagnostics);
   }
@@ -903,8 +903,8 @@ CUDA NI bool interpret_in(const FormulaArena<FAlloc>& arena, Term term, const En
   }
 }
 
-template<class Env, class VT, class Mem, class FAlloc>
-NI Term deinterpret_in(const ZInterval<VT, Mem>& a, AVar x, const Env& env, FormulaArena<FAlloc>& arena) {
+template<class Env, class VT, class Arith, class Mem, class FAlloc>
+NI Term deinterpret_in(const ZInterval<VT, Arith, Mem>& a, AVar x, const Env& env, FormulaArena<FAlloc>& arena) {
   if(a.is_bot()) {
     return Term::boolean(false);
   }
@@ -923,8 +923,8 @@ NI Term deinterpret_in(const ZInterval<VT, Mem>& a, AVar x, const Env& env, Form
 
 /** Deinterpret the interval to a logical constant, taken from the lower bound.
  * It is up to the caller to check that the interval is a singleton. */
-template<class FAlloc, class VT, class Mem>
-NI Term deinterpret_constant(const ZInterval<VT, Mem>& a, FormulaArena<FAlloc>& arena) {
+template<class FAlloc, class VT, class Arith, class Mem>
+NI Term deinterpret_constant(const ZInterval<VT, Arith, Mem>& a, FormulaArena<FAlloc>& arena) {
   return deinterpret_constant(a.lb(), arena);
 }
 
