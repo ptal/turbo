@@ -132,6 +132,7 @@ if(TURBO_BUILD_TESTS)
     cmake_path(GET file STEM test_name)
     add_executable(${test_name} ${file})
     target_include_directories(${test_name} PRIVATE include tests/include)
+    target_compile_definitions(${test_name} PRIVATE CUDA_THREADS_PER_BLOCK=256) # Used in config.hpp.
     target_link_libraries(${test_name} lala_parsing lala_pc gtest_main)
     gtest_discover_tests(${test_name})
   endforeach()
