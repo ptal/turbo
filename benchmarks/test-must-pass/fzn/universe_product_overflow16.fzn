@@ -1,5 +1,5 @@
 % The domains are representable in 16 bits, but the product `y * z` can be 40000.
-% universe: pir_itv32_bounded_z
+% universe: pir_itv_float_bounded_z
 var 1..200: y :: output_var;
 var 1..200: z :: output_var;
 var 0..30000: x :: output_var;

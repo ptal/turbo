@@ -165,73 +165,68 @@ static bool is_sound(PIROp op, Itv64Inf x, Itv64Inf y, Itv64Inf z) {
   return why_unsound<Itv>(*problem.subdomain(), problem).empty();
 }
 
-TEST(UniverseSelection, Limits16) {
-  const long long limit = std::numeric_limits<short>::max() - 2;
+TEST(UniverseSelection, Order) {
+  const long long limit24 = (1LL << 24) - 2;
+  const long long limit32 = std::numeric_limits<int>::max() - 2;
   const Itv64Inf s(0, 10);
-  EXPECT_EQ(select(PIROp::ZADD, s, s, s), UniverseKind::B16);
-  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(1 - limit, limit - 1), s, s), UniverseKind::B16);
-  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(0, limit), s, s), UniverseKind::B32);
-  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(-limit, 0), s, s), UniverseKind::B32);
-  EXPECT_EQ(select(PIROp::ZADD, Itv64Inf(0, limit - 10), s, s), UniverseKind::B16);
-  EXPECT_EQ(select(PIROp::ZADD, Itv64Inf(0, limit - 9), s, s), UniverseKind::B32);
-  // The domains fit in 16 bits, but not the product.
-  EXPECT_EQ(select(PIROp::ZMUL, s, Itv64Inf(0, 181), Itv64Inf(0, 181)), UniverseKind::B16);
-  EXPECT_EQ(select(PIROp::ZMUL, s, Itv64Inf(0, 182), Itv64Inf(0, 182)), UniverseKind::B32);
-  EXPECT_TRUE(is_sound<Itv16Inf>(PIROp::ZMUL, s, Itv64Inf(0, 182), Itv64Inf(0, 182)));
-}
-
-TEST(UniverseSelection, Limits32) {
-  const long long limit = std::numeric_limits<int>::max() - 2;
-  const Itv64Inf s(0, 10);
-  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(0, limit - 1), s, s), UniverseKind::B32);
-  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(0, limit), s, s), UniverseKind::INF64);
-  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(-limit, 0), s, s), UniverseKind::INF64);
-  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(-(1LL << 40), 1LL << 40), s, s), UniverseKind::INF64);
-  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf::top(), s, s), UniverseKind::INF64);
+  EXPECT_EQ(select(PIROp::ZADD, s, s, s), UniverseKind::BFLOAT);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(1 - limit24, limit24 - 1), s, s), UniverseKind::BFLOAT);
+  EXPECT_EQ(select(PIROp::ZADD, Itv64Inf(0, limit24 - 10), s, s), UniverseKind::BFLOAT);
+  // The sum or the domain is not representable in `float`.
+  EXPECT_EQ(select(PIROp::ZADD, Itv64Inf(0, limit24 - 9), s, s), UniverseKind::B32);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(0, limit24), s, s), UniverseKind::B32);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(1 - limit32, limit32 - 1), s, s), UniverseKind::B32);
   // The width of the domain is not representable, but it is computed in 64 bits when branching.
   EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(-(1LL << 30), 1LL << 30), s, s), UniverseKind::B32);
-  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(1 - limit, limit - 1), s, s), UniverseKind::B32);
-  EXPECT_EQ(select(PIROp::ZADD, Itv64Inf(0, limit - 10), s, s), UniverseKind::B32);
-  EXPECT_EQ(select(PIROp::ZADD, Itv64Inf(0, limit - 9), s, s), UniverseKind::INF32);
+  // The product overflows 24 bits, and then 32 bits.
+  EXPECT_EQ(select(PIROp::ZMUL, s, Itv64Inf(0, 4095), Itv64Inf(0, 4095)), UniverseKind::BFLOAT);
+  EXPECT_EQ(select(PIROp::ZMUL, s, Itv64Inf(0, 4096), Itv64Inf(0, 4096)), UniverseKind::B32);
   EXPECT_EQ(select(PIROp::ZMUL, s, Itv64Inf(0, 46340), Itv64Inf(0, 46340)), UniverseKind::B32);
-  EXPECT_EQ(select(PIROp::ZMUL, s, Itv64Inf(0, 46341), Itv64Inf(0, 46341)), UniverseKind::INF32);
-  EXPECT_EQ(select(PIROp::ZFDIV, Itv64Inf(0, 1 << 16), s, Itv64Inf(1, 1 << 15)), UniverseKind::INF32);
+  EXPECT_EQ(select(PIROp::ZMUL, s, Itv64Inf(0, 46341), Itv64Inf(0, 46341)), UniverseKind::INFFLOAT);
+  EXPECT_EQ(select(PIROp::ZFDIV, Itv64Inf(0, 1 << 16), s, Itv64Inf(1, 1 << 15)), UniverseKind::INFFLOAT);
+  // The product overflows 32 bits and a domain is not representable in `float`.
+  EXPECT_EQ(select(PIROp::ZMUL, Itv64Inf(0, limit24), Itv64Inf(0, 46341), Itv64Inf(0, 46341)), UniverseKind::INF32);
+  EXPECT_EQ(select(PIROp::ZADD, Itv64Inf(0, limit32 - 10), s, s), UniverseKind::B32);
+  EXPECT_EQ(select(PIROp::ZADD, Itv64Inf(0, limit32 - 9), s, s), UniverseKind::INF32);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(0, limit32), s, s), UniverseKind::INF64);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(-limit32, 0), s, s), UniverseKind::INF64);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(-(1LL << 40), 1LL << 40), s, s), UniverseKind::INF64);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf::top(), s, s), UniverseKind::INF64);
 }
 
-/** The limit is the largest integer `2^digits - 1` such that all the smaller ones are represented exactly, and not the largest floating-point number. */
-template <class Bounded, class Inf>
-static void test_floating_point_limits(int digits) {
-  const long long limit = (1LL << digits) - 2;
+/** The limit is the largest value such that all the smaller integers are represented exactly: `2^15 - 2` for `short`, but `2^24 - 1` for `float` and not the largest floating-point number. */
+template <class Bounded, class Inf = void>
+static void test_limits(long long largest) {
+  const long long limit = largest - 1;
   const Itv64Inf s(0, 10);
   for(const Itv64Inf& x : {Itv64Inf(0, limit - 1), Itv64Inf(1 - limit, limit - 1)}) {
     EXPECT_TRUE(is_sound<Bounded>(PIROp::ZMIN, x, s, s)) << x;
-    EXPECT_TRUE(is_sound<Inf>(PIROp::ZMIN, x, s, s)) << x;
-    // `x + z` is not represented exactly.
-    EXPECT_FALSE(is_sound<Bounded>(PIROp::ZADD, x, s, s)) << x;
-    EXPECT_TRUE(is_sound<Inf>(PIROp::ZADD, x, s, s)) << x;
-    // This product overflows 64 bits with `double`.
-    EXPECT_FALSE(is_sound<Bounded>(PIROp::ZMUL, s, x, x)) << x;
-    EXPECT_FALSE(is_sound<Bounded>(PIROp::ZFDIV, x, s, x)) << x;
-    EXPECT_TRUE(is_sound<Inf>(PIROp::ZMUL, s, x, x)) << x;
+    if constexpr(!std::is_void_v<Inf>) { EXPECT_TRUE(is_sound<Inf>(PIROp::ZMIN, x, s, s)) << x; }
+    // These results are not represented exactly.
+    for(PIROp op : {PIROp::ZADD, PIROp::ZMUL, PIROp::ZFDIV}) {
+      EXPECT_FALSE(is_sound<Bounded>(op, x, x, x)) << x;
+      if constexpr(!std::is_void_v<Inf>) { EXPECT_TRUE(is_sound<Inf>(op, x, x, x)) << x; }
+    }
   }
   for(const Itv64Inf& x : {Itv64Inf(0, limit), Itv64Inf(-limit, 0), Itv64Inf::top(), Itv64Inf(0, std::numeric_limits<long long>::max() - 1)}) {
     EXPECT_FALSE(is_sound<Bounded>(PIROp::ZMIN, x, s, s)) << x;
-    EXPECT_FALSE(is_sound<Inf>(PIROp::ZMIN, x, s, s)) << x;
+    if constexpr(!std::is_void_v<Inf>) { EXPECT_FALSE(is_sound<Inf>(PIROp::ZMIN, x, s, s)) << x; }
   }
 }
 
-TEST(UniverseSelection, LimitsFloat) { test_floating_point_limits<ItvFloatBounded, ItvFloatInf>(24); }
-TEST(UniverseSelection, LimitsDouble) { test_floating_point_limits<ItvDoubleBounded, ItvDoubleInf>(53); }
+TEST(UniverseSelection, Limits16) { test_limits<Itv16Bounded>((1LL << 15) - 2); }
+TEST(UniverseSelection, Limits32) { test_limits<Itv32Bounded, Itv32Inf>((1LL << 31) - 2); }
+TEST(UniverseSelection, LimitsFloat) { test_limits<ItvFloatBounded, ItvFloatInf>((1LL << 24) - 1); }
 
 /** The same comparison with the universes used by Turbo, with domains and results close to their limits. */
 class OverflowTest : public ::testing::TestWithParam<PIROp> {};
 
-template <class Bounded, class Inf>
+template <class Bounded, class Inf = void>
 static void compare_with_64_bits(PIROp op) {
   const bool reified = op == PIROp::ZEQ || op == PIROp::ZLEQ;
   std::mt19937_64 rng(static_cast<int>(op) + 1);
   auto uniform = [&](long long l, long long u) { return std::uniform_int_distribution<long long>(l, u)(rng); };
-  const long long max = static_cast<long long>(Inf::arithmetic_type::largest()) - 2; // The largest value accepted in these universes.
+  const long long max = static_cast<long long>(Bounded::arithmetic_type::largest()) - 2; // The largest value accepted in these universes.
   const long long root = static_cast<long long>(std::sqrt(static_cast<double>(max)));
   const long long scales[] = {3, std::min(1000LL, root / 2), root, root + 2, max / 2, max};
   // A value often close to a bound, to zero, or to the limits.
@@ -248,14 +243,14 @@ static void compare_with_64_bits(PIROp op) {
   for(int i = 0; i < 20000 && !::testing::Test::HasFailure(); ++i) {
     Box root{reified ? Itv64Inf(0, 1) : root_itv(), root_itv(), root_itv()};
     Prop problem = make_problem(op, root);
-    ASSERT_EQ(why_unsound<Inf>(*problem.subdomain(), problem), "") << root;
+    if constexpr(!std::is_void_v<Inf>) { ASSERT_EQ(why_unsound<Inf>(*problem.subdomain(), problem), "") << root; }
     const bool is_bounded = why_unsound<Bounded>(*problem.subdomain(), problem).empty();
     is_bounded ? ++num_bounded : ++num_inf;
     for(int j = 0; j < 8; ++j) {
       auto sub = [&](const Itv64Inf& r) { return itv(r.lb().load(), r.ub().load()); };
       Box box = j == 0 ? root : Box{sub(root.x), sub(root.y), sub(root.z)};
       Outcome expected = run<Itv64Inf>(op, box);
-      EXPECT_TRUE(same(run<Inf>(op, box), expected)) << name_of_abstract_domain<Inf>() << " on " << box;
+      if constexpr(!std::is_void_v<Inf>) { EXPECT_TRUE(same(run<Inf>(op, box), expected)) << name_of_abstract_domain<Inf>() << " on " << box; }
       if(is_bounded) {
         EXPECT_TRUE(same(run<Bounded>(op, box), expected)) << name_of_abstract_domain<Bounded>() << " on " << box;
       }
@@ -265,10 +260,9 @@ static void compare_with_64_bits(PIROp op) {
   EXPECT_TRUE(can_overflow(op) ? num_inf > 1000 : num_inf == 0) << num_inf;
 }
 
-TEST_P(OverflowTest, Itv16) { compare_with_64_bits<Itv16Bounded, Itv16Inf>(GetParam()); }
+TEST_P(OverflowTest, Itv16) { compare_with_64_bits<Itv16Bounded>(GetParam()); }
 TEST_P(OverflowTest, Itv32) { compare_with_64_bits<Itv32Bounded, Itv32Inf>(GetParam()); }
 TEST_P(OverflowTest, Float) { compare_with_64_bits<ItvFloatBounded, ItvFloatInf>(GetParam()); }
-TEST_P(OverflowTest, Double) { compare_with_64_bits<ItvDoubleBounded, ItvDoubleInf>(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Operators, OverflowTest, ::testing::Values(
   PIROp::ZADD, PIROp::ZMUL, PIROp::ZMIN, PIROp::ZMAX, PIROp::ZTDIV, PIROp::ZFDIV, PIROp::ZCDIV, PIROp::ZEDIV, PIROp::ZEQ, PIROp::ZLEQ));

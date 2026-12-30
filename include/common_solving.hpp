@@ -44,7 +44,7 @@ using namespace lala;
 /** Selection of the abstract universe.
  *
  * The preprocessing is always performed over 64-bit intervals with infinity arithmetic (`Itv64Inf`).
- * Once the root node is preprocessed, we select the lightest universe that is sound for solving the instance.
+ * Once the root node is preprocessed, we select a universe that is sound for solving the instance (see `select_universe`).
  *
  * It is enough to look at the root node.
  * The domains only shrink during the search, and a propagator returns immediately when one of its domains is empty.
@@ -52,27 +52,21 @@ using namespace lala;
  */
 
 using Itv16Bounded = lala::ZInterval<short, lala::BoundedArithmetic<short>>;
-using Itv16Inf = lala::ZInterval<short, lala::InfinityArithmetic<short>>;
 using Itv32Bounded = lala::ZInterval<int, lala::BoundedArithmetic<int>>;
 using Itv32Inf = lala::ZInterval<int, lala::InfinityArithmetic<int>>;
 using Itv64Inf = lala::ZInterval<long long int, lala::InfinityArithmetic<long long int>>;
 using ItvFloatBounded = lala::ZInterval<float, lala::BoundedArithmetic<float>>;
 using ItvFloatInf = lala::ZInterval<float, lala::InfinityArithmetic<float>>;
-using ItvDoubleBounded = lala::ZInterval<double, lala::BoundedArithmetic<double>>;
-using ItvDoubleInf = lala::ZInterval<double, lala::InfinityArithmetic<double>>;
 
 /** Call `f(std::type_identity<Itv>{})` where `Itv` is the type of the intervals of the universe `kind`. */
 template <class F>
 auto dispatch_universe(UniverseKind kind, F&& f) {
   switch(kind) {
     case UniverseKind::B16: return f(std::type_identity<Itv16Bounded>{});
-    case UniverseKind::INF16: return f(std::type_identity<Itv16Inf>{});
     case UniverseKind::B32: return f(std::type_identity<Itv32Bounded>{});
     case UniverseKind::INF32: return f(std::type_identity<Itv32Inf>{});
     case UniverseKind::BFLOAT: return f(std::type_identity<ItvFloatBounded>{});
     case UniverseKind::INFFLOAT: return f(std::type_identity<ItvFloatInf>{});
-    case UniverseKind::BDOUBLE: return f(std::type_identity<ItvDoubleBounded>{});
-    case UniverseKind::INFDOUBLE: return f(std::type_identity<ItvDoubleInf>{});
     default: assert(kind == UniverseKind::INF64); return f(std::type_identity<Itv64Inf>{});
   }
 }
@@ -80,13 +74,10 @@ auto dispatch_universe(UniverseKind kind, F&& f) {
 template <class Itv>
 constexpr const char* name_of_abstract_domain() {
   if constexpr(std::is_same_v<Itv, Itv16Bounded>) { return "pir_itv16_bounded_z"; }
-  else if constexpr(std::is_same_v<Itv, Itv16Inf>) { return "pir_itv16_z"; }
   else if constexpr(std::is_same_v<Itv, Itv32Bounded>) { return "pir_itv32_bounded_z"; }
   else if constexpr(std::is_same_v<Itv, Itv32Inf>) { return "pir_itv32_z"; }
   else if constexpr(std::is_same_v<Itv, ItvFloatBounded>) { return "pir_itv_float_bounded_z"; }
   else if constexpr(std::is_same_v<Itv, ItvFloatInf>) { return "pir_itv_float_z"; }
-  else if constexpr(std::is_same_v<Itv, ItvDoubleBounded>) { return "pir_itv_double_bounded_z"; }
-  else if constexpr(std::is_same_v<Itv, ItvDoubleInf>) { return "pir_itv_double_z"; }
   else {
     static_assert(std::is_same_v<Itv, Itv64Inf>, "Unknown abstract domain.");
     return "pir_itv64_z";
@@ -127,10 +118,9 @@ std::string why_unsound(const Store& store, const IProp& iprop) {
   }
 
   if constexpr(Itv::is_bounded) {
-    /** The width of a domain might not be representable in `Itv`, but it is computed in 64 bits when branching (`ZInterval::count`).
-     * The products are saturated because two domains representable in `double` can overflow `wide`. */
-    auto mul = [](wide a, wide b) { return battery::saturating_mul(a, b); };
-    auto add = [](wide a, wide b) { return battery::saturating_add(a, b); };
+    /** From here, all the magnitudes are below 2^31, so nothing overflows in `wide`.
+     * The width of a domain might not be representable in `Itv`, but it is computed in 64 bits when branching (`ZInterval::count`). */
+    static_assert(sizeof(typename Itv::value_type) <= sizeof(int), "The products of two bounds must be representable in 64 bits.");
     for(int i = 0; i < iprop.num_deductions(); ++i) {
       auto bytecode = iprop.load_deduce(i);
       wide x = magnitude(bytecode.x);
@@ -140,11 +130,11 @@ std::string why_unsound(const Store& store, const IProp& iprop) {
       wide largest;
       switch(bytecode.op) {
         case PIROp::ZADD: largest = std::max({y + z, x + z, x + y}); break;
-        case PIROp::ZMUL: largest = mul(y, z); break;
+        case PIROp::ZMUL: largest = y * z; break;
         case PIROp::ZTDIV:
         case PIROp::ZFDIV:
         case PIROp::ZCDIV:
-        case PIROp::ZEDIV: largest = std::max(add(mul(x + 1, z), 1), y + 1); break;
+        case PIROp::ZEDIV: largest = std::max((x + 1) * z + 1, y + 1); break;
         // These operators only compute the predecessor or successor of a bound.
         case PIROp::ZMIN:
         case PIROp::ZMAX:
@@ -162,19 +152,19 @@ std::string why_unsound(const Store& store, const IProp& iprop) {
 }
 
 struct UniverseSelection {
-  /** The lightest universe that is sound. */
+  /** The first universe that is sound, in the order of `select_universe`. */
   UniverseKind kind;
-  /** Why the previous universe, in the order of `select_universe`, is rejected (empty if there is none). */
+  /** Why the previous universe in this order is rejected (empty if there is none). */
   std::string reason;
 };
 
-/** Select the lightest sound universe for solving the constraints `iprop` on the variables of `store`.
- * `INF16` is sound when the domains fit in 16 bits but a computation can overflow, but `B32` is usually faster.
- * The floating-point universes are only selected explicitly, by the option `-universe`. */
+/** Select the first sound universe for solving the constraints `iprop` on the variables of `store`.
+ * The order is `BFLOAT`, `B32`, `INFFLOAT`, `INF32` and `INF64`.
+ * The 16-bit universe `B16` is only selected explicitly, by the option `-universe`. */
 template <class Store, class IProp>
 UniverseSelection select_universe(const Store& store, const IProp& iprop) {
   UniverseSelection selection{UniverseKind::INF64, ""};
-  for(UniverseKind kind : {UniverseKind::B16, UniverseKind::B32, UniverseKind::INF32, UniverseKind::INF64}) {
+  for(UniverseKind kind : {UniverseKind::BFLOAT, UniverseKind::B32, UniverseKind::INFFLOAT, UniverseKind::INF32, UniverseKind::INF64}) {
     std::string reason = dispatch_universe(kind, [&]<class Itv>(std::type_identity<Itv>) { return why_unsound<Itv>(store, iprop); });
     if(reason.empty()) {
       selection.kind = kind;

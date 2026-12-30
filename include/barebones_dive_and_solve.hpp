@@ -484,11 +484,11 @@ __global__ void reduce_blocks(UnifiedData<Itv>*, GridData<Itv>*);
 template <class Itv>
 __global__ void deallocate_global_data(bt::unique_ptr<GridData<Itv>, bt::global_allocator>*);
 
-/** The universe used for solving: the lightest one, unless another sound universe is chosen by the option `-universe`. */
+/** The universe used for solving: the one of `select_universe`, unless another sound universe is chosen by the option `-universe`. */
 UniverseKind choose_universe(const CP<Itv64Inf>& cp) {
   UniverseSelection selection = select_universe(*cp.store, *cp.iprop);
   if(cp.config.verbose_solving >= 1) {
-    printf("%% Lightest sound universe: %s%s%s.\n", name_of_universe(selection.kind),
+    printf("%% Selected universe: %s%s%s.\n", name_of_universe(selection.kind),
       selection.reason.empty() ? "" : ", because ", selection.reason.c_str());
   }
   if(cp.config.universe == UniverseKind::AUTO) {
@@ -573,21 +573,22 @@ void solve(CP<Itv64Inf>& cp, const std::chrono::steady_clock::time_point& start)
   reduce_blocks<Itv><<<1,1>>>(unified_data.get(), grid_data->get());
   check_kernel_launch("reduce_blocks");
   CUDA_CHECK(cudaDeviceSynchronize());
+  // Converted in 64 bits because the floating-point bounds are not printed as integers.
+  VStore<Itv64Inf, bt::standard_allocator> best(*uroot.best);
   if(uroot.stats.solutions > 0) {
     // We add the time before the kernel starts to the time needed to find the best bound.
     uroot.stats.timers.time_of(Timer::LATEST_BEST_OBJ_FOUND) += time_to_kernel_start;
     if(uroot.stats.timers.time_of(Timer::FIRST_BLOCK_IDLE) != 0) {
       uroot.stats.timers.time_of(Timer::FIRST_BLOCK_IDLE) += time_to_kernel_start;
     }
-    cp.print_solution(*uroot.best);
+    cp.print_solution(best);
   }
   uroot.stats.print_mzn_final_separator();
   if(uroot.config.print_statistics) {
     uroot.config.print_mzn_statistics();
     uroot.stats.print_mzn_statistics(uroot.config.verbose_solving);
     if(uroot.objective.is_optimization() && uroot.stats.solutions > 0) {
-      // Converted in 64 bits because the floating-point bounds are not printed as integers.
-      uroot.stats.print_mzn_objective(Itv64Inf(uroot.best->project(uroot.objective.objective_var().vid())), uroot.objective.is_minimization());
+      uroot.stats.print_mzn_objective(best.project(uroot.objective.objective_var().vid()), uroot.objective.is_minimization());
     }
     unified_data->root.stats.print_mzn_end_stats();
   }
