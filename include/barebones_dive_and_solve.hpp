@@ -190,12 +190,6 @@ struct BlockData {
     }
   }
 
-  /** The width of a finite interval, or the largest finite value if it is not representable. */
-  __device__ INLINE static typename Itv::value_type width(const Itv& u) {
-    using Arith = typename Itv::arithmetic_type;
-    return Arith::clamp_lb(Arith::sub(u.ub().load(), u.lb().load()));
-  }
-
   /** Add a new decision on the `decisions` stack and increase depth.
    * \param has_changed: A Boolean in shared memory.
    * \param strategies: A sequence of strategies.
@@ -216,12 +210,12 @@ struct BlockData {
         }
         case VariableOrder::FIRST_FAIL: {
           lattice_smallest_split(has_changed, idx, strategies[i],
-            [](const Itv& u) { return UB2(width(u)); });
+            [](const Itv& u) { return UB<size_t>(u.count()); });
           break;
         }
         case VariableOrder::ANTI_FIRST_FAIL: {
           lattice_smallest_split(has_changed, idx, strategies[i],
-            [](const Itv& u) { return LB2(width(u)); });
+            [](const Itv& u) { return LB<size_t>(u.count()); });
           break;
         }
         case VariableOrder::LARGEST: {
@@ -388,13 +382,13 @@ struct BlockData {
         break;
       }
       case ValueOrder::SPLIT: {
-        value_type mid = battery::midpoint(dom.lb().load(), dom.ub().load());
+        value_type mid = dom.midpoint();
         decisions[depth].children[0] = Itv(dom.lb(), mid);
         decisions[depth].children[1] = Itv(mid + value_type{1}, dom.ub());
         break;
       }
       case ValueOrder::REVERSE_SPLIT: {
-        value_type mid = battery::midpoint(dom.lb().load(), dom.ub().load());
+        value_type mid = dom.midpoint();
         decisions[depth].children[0] = Itv(mid + value_type{1}, dom.ub());
         decisions[depth].children[1] = Itv(dom.lb(), mid);
         break;

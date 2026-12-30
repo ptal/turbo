@@ -97,6 +97,11 @@ static ::testing::AssertionResult same(const Outcome& a, const Outcome& b) {
     << b.box << " (bot=" << b.is_bot << ", ask=" << b.ask_before << b.ask_after << ")";
 }
 
+/** The other operators only compute the predecessor or successor of a bound, hence `B32` is always selected if the domains fit. */
+static bool can_overflow(PIROp op) {
+  return op != PIROp::ZMIN && op != PIROp::ZMAX && op != PIROp::ZEQ && op != PIROp::ZLEQ;
+}
+
 class UniverseSelectionTest : public ::testing::TestWithParam<PIROp> {};
 
 TEST_P(UniverseSelectionTest, SameAs64Bits) {
@@ -140,9 +145,9 @@ TEST_P(UniverseSelectionTest, SameAs64Bits) {
       }
     }
   }
-  // Both universes are tested.
+  // Both universes are tested, if the operator can overflow.
   EXPECT_GT(num_bounded, 1000);
-  EXPECT_GT(num_inf, 1000);
+  EXPECT_TRUE(can_overflow(op) ? num_inf > 1000 : num_inf == 0) << num_inf;
 }
 
 INSTANTIATE_TEST_SUITE_P(Operators, UniverseSelectionTest, ::testing::Values(
@@ -162,8 +167,9 @@ TEST(UniverseSelection, Limits32) {
   EXPECT_EQ(select32(PIROp::ZMIN, Itv64Inf(-limit, 0), s, s), UniverseKind::INF64);
   EXPECT_EQ(select32(PIROp::ZMIN, Itv64Inf(-(1LL << 40), 1LL << 40), s, s), UniverseKind::INF64);
   EXPECT_EQ(select32(PIROp::ZMIN, Itv64Inf::top(), s, s), UniverseKind::INF64);
-  // The width of the domain overflows.
-  EXPECT_EQ(select32(PIROp::ZMIN, Itv64Inf(-(1LL << 30), 1LL << 30), s, s), UniverseKind::INF32);
+  // The width of the domain is not representable, but it is computed in 64 bits when branching.
+  EXPECT_EQ(select32(PIROp::ZMIN, Itv64Inf(-(1LL << 30), 1LL << 30), s, s), UniverseKind::B32);
+  EXPECT_EQ(select32(PIROp::ZMIN, Itv64Inf(1 - limit, limit - 1), s, s), UniverseKind::B32);
   EXPECT_EQ(select32(PIROp::ZADD, Itv64Inf(0, limit - 10), s, s), UniverseKind::B32);
   EXPECT_EQ(select32(PIROp::ZADD, Itv64Inf(0, limit - 9), s, s), UniverseKind::INF32);
   EXPECT_EQ(select32(PIROp::ZMUL, s, Itv64Inf(0, 46340), Itv64Inf(0, 46340)), UniverseKind::B32);
@@ -209,7 +215,7 @@ TEST_P(Overflow32Test, SameAs64Bits) {
     }
   }
   EXPECT_GT(num_bounded, 1000);
-  EXPECT_GT(num_inf, 1000);
+  EXPECT_TRUE(can_overflow(op) ? num_inf > 1000 : num_inf == 0) << num_inf;
 }
 
 INSTANTIATE_TEST_SUITE_P(Operators, Overflow32Test, ::testing::Values(

@@ -104,13 +104,8 @@ UniverseSelection select_universe(const Store& store, const IProp& iprop) {
     }
   }
 
-  /** From here, all the magnitudes are below 2^31, so nothing overflows in `wide`. */
-  for(int i = 0; i < store.vars(); ++i) {
-    // The width of a domain is computed when branching.
-    if(static_cast<wide>(store[i].ub().load()) - static_cast<wide>(store[i].lb().load()) > limit) {
-      return {UniverseKind::INF32, "the width of the domain " + domain(i) + " of the variable " + std::to_string(i) + " can overflow"};
-    }
-  }
+  /** From here, all the magnitudes are below 2^31, so nothing overflows in `wide`.
+   * The width of a domain might not be representable in `VT`, but it is computed in 64 bits when branching (`ZInterval::count`). */
   for(int i = 0; i < iprop.num_deductions(); ++i) {
     auto bytecode = iprop.load_deduce(i);
     wide x = magnitude(bytecode.x);

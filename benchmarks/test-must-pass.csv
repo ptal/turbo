@@ -39,6 +39,7 @@
 "benchmarks/test-must-pass/fzn/universe_domain_beyond64_propagated.fzn",599
 "benchmarks/test-must-pass/fzn/universe_product_overflow64.fzn",9223372033963249500
 "benchmarks/test-must-pass/fzn/universe_sum_overflow32.fzn",2147483643
+"benchmarks/test-must-pass/fzn/universe_wide_domain32.fzn",-1073741000
 "benchmarks/test-must-pass/fzn/universe_infinite_leaf.fzn",9223372000000000000
 "benchmarks/test-must-pass/xcsp3/cumulative.xml",0
 "benchmarks/test-must-pass/xcsp3/dom_list_holes.xml",5
