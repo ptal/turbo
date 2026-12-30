@@ -28,6 +28,7 @@
 
 #include "search_strategy.hpp"
 #include "interpretation.hpp"
+#include "universe_selection.hpp"
 
 #include "lala/flatzinc_parser.hpp"
 #include "lala/tcn_parser.hpp"
@@ -38,21 +39,6 @@
 #endif
 
 using namespace lala;
-
-#ifndef TURBO_ITV_BITS
-  #define TURBO_ITV_BITS 32
-#endif
-
-#if (TURBO_ITV_BITS == 64)
-  using bound_value_type = long long int;
-#elif (TURBO_ITV_BITS == 16)
-  using bound_value_type = short int;
-#elif (TURBO_ITV_BITS == 32)
-  using bound_value_type = int;
-#else
-  #error "Invalid value for TURBO_ITV_BITS: must be 16, 32 or 64."
-#endif
-using Itv = ZInterval<bound_value_type, battery::local_memory>;
 
 static std::atomic<bool> got_signal;
 static void (*prev_sigint)(int);
@@ -197,7 +183,15 @@ struct AbstractDomains {
     iprop = deps.template clone<IProp>(other.iprop);
     // `best` is not shared with the other abstract elements: it is a store of its own, holding the
     // best solution found so far.
-    best = battery::allocate_shared<LIStore, BasicAllocator>(basic_allocator, *other.best, basic_allocator);
+    if constexpr(std::is_same_v<universe_type, typename U2::basic_type>) {
+      best = battery::allocate_shared<LIStore, BasicAllocator>(basic_allocator, *other.best, basic_allocator);
+    }
+    else {
+      // The universe changes between the preprocessing and the solving, when there is no solution yet.
+      // All the variables of `other.best` are at top, which cannot be converted to a bounded universe.
+      assert(other.best->is_top());
+      best = battery::allocate_shared<LIStore, BasicAllocator>(basic_allocator, other.best->vars(), basic_allocator);
+    }
   }
 
   template <class U2, class BasicAlloc2, class PropAllocator2, class StoreAllocator2>
@@ -557,12 +551,6 @@ public:
     }
   }
 
-  const char* name_of_abstract_domain() const {
-    #define STR_(x) #x
-    #define STR(x) STR_(x)
-    return "pir_itv" STR(TURBO_ITV_BITS) "_z";
-  }
-
   const char* name_of_entailed_removal() const {
     #ifdef TURBO_NO_ENTAILED_PROP_REMOVAL
       return "deactivated";
@@ -578,7 +566,7 @@ public:
     if(!config.disable_network_analysis) {
         analyze_cn(arena);
     }
-    stats.print_stat("abstract_domain", name_of_abstract_domain());
+    stats.print_stat("preprocessing_abstract_domain", name_of_abstract_domain<universe_type>());
     stats.print_stat("entailed_prop_removal", name_of_entailed_removal());
     auto max_var = find_maximize_var(arena);
     if(max_var.has_value()) {

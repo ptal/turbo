@@ -7,6 +7,7 @@
 #include "battery/string.hpp"
 #include <cinttypes>
 #include <optional>
+#include "universe_kind.hpp"
 
 #ifdef __CUDACC__
   #include <cuda.h>
@@ -49,6 +50,7 @@ struct Configuration {
   Arch arch;
   FixpointKind fixpoint;
   size_t wac1_threshold;
+  UniverseKind universe;
   size_t seed;
   battery::string<allocator_type> dump_preprocessed_tcn;
   battery::string<allocator_type> eps_var_order;
@@ -83,6 +85,7 @@ struct Configuration {
       #endif
     ),
     wac1_threshold(0),
+    universe(UniverseKind::AUTO),
     seed(0),
     dump_preprocessed_tcn(alloc),
     eps_value_order("default", alloc),
@@ -116,6 +119,7 @@ struct Configuration {
     arch(other.arch),
     fixpoint(other.fixpoint),
     wac1_threshold(other.wac1_threshold),
+    universe(other.universe),
     seed(other.seed),
     dump_preprocessed_tcn(other.dump_preprocessed_tcn, alloc),
     eps_var_order(other.eps_var_order, alloc),
@@ -146,6 +150,7 @@ struct Configuration {
     arch = other.arch;
     fixpoint = other.fixpoint;
     wac1_threshold = other.wac1_threshold;
+    universe = other.universe;
     seed = other.seed;
     dump_preprocessed_tcn = other.dump_preprocessed_tcn;
     eps_var_order = other.eps_var_order;
@@ -178,6 +183,7 @@ struct Configuration {
     if(fixpoint == FixpointKind::WAC1) {
       printf("-wac1_threshold %" PRIu64 " ", wac1_threshold);
     }
+    printf("-universe %s ", name_of_universe(universe));
     if(dump_preprocessed_tcn.size() != 0) {
       printf("-dump_preprocessed_tcn %s ", dump_preprocessed_tcn.data());
     }

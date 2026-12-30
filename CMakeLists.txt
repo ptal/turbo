@@ -81,7 +81,6 @@ target_compile_options(turbo PRIVATE
 target_compile_options(turbo PRIVATE "$<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:NVIDIA>>:-lineinfo>")
 
 target_compile_definitions(turbo PRIVATE CUDA_THREADS_PER_BLOCK=256)
-target_compile_definitions(turbo PRIVATE TURBO_ITV_BITS=32)
 
 if(TURBO_NO_ENTAILED_PROP_REMOVAL)
   target_compile_definitions(turbo PRIVATE TURBO_NO_ENTAILED_PROP_REMOVAL)
@@ -134,7 +133,6 @@ if(TURBO_BUILD_TESTS)
     add_executable(${test_name} ${file})
     target_include_directories(${test_name} PRIVATE include tests/include)
     target_link_libraries(${test_name} lala_parsing lala_pc gtest_main)
-    target_compile_definitions(${test_name} PRIVATE TURBO_ITV_BITS=32)
     gtest_discover_tests(${test_name})
   endforeach()
 endif()

@@ -30,6 +30,10 @@
 "benchmarks/test-must-pass/fzn/pat11.fzn",18
 "benchmarks/test-must-pass/fzn/pat12.fzn",13
 "benchmarks/test-must-pass/fzn/pat13.fzn",20
+"benchmarks/test-must-pass/fzn/universe_large_values.fzn",8000000000
+"benchmarks/test-must-pass/fzn/universe_product_overflow.fzn",2000050000
+"benchmarks/test-must-pass/fzn/universe_unbounded.fzn",2
+"benchmarks/test-must-pass/fzn/universe_bounded.fzn",100
 "benchmarks/test-must-pass/xcsp3/cumulative.xml",0
 "benchmarks/test-must-pass/xcsp3/dom_list_holes.xml",5
 "benchmarks/test-must-pass/xcsp3/dom_mixed_ranges.xml",4

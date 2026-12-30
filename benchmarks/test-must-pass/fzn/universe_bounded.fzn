@@ -1,0 +1,8 @@
+% No computation can overflow 32 bits.
+% universe: pir_itv32_bounded_z
+var 1..20: y :: output_var;
+var 1..20: z :: output_var;
+var 0..400: x :: output_var;
+constraint int_times(y, z, x);
+constraint int_lin_le([-1, -1], [y, z], -25);
+solve minimize x;
