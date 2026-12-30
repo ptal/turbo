@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <random>
 #include "battery/allocator.hpp"
@@ -97,7 +98,7 @@ static ::testing::AssertionResult same(const Outcome& a, const Outcome& b) {
     << b.box << " (bot=" << b.is_bot << ", ask=" << b.ask_before << b.ask_after << ")";
 }
 
-/** The other operators only compute the predecessor or successor of a bound, hence `B32` is always selected if the domains fit. */
+/** The other operators only compute the predecessor or successor of a bound, hence a bounded arithmetic is always sound if the domains fit. */
 static bool can_overflow(PIROp op) {
   return op != PIROp::ZMIN && op != PIROp::ZMAX && op != PIROp::ZEQ && op != PIROp::ZLEQ;
 }
@@ -130,14 +131,14 @@ TEST_P(UniverseSelectionTest, SameAs64Bits) {
   for(int i = 0; i < 20000 && !HasFailure(); ++i) {
     Box root{reified ? Itv64Inf(0, 1) : random_root(), random_root(), random_root()};
     Prop problem = make_problem(op, root);
-    auto selection = select_universe<VT>(*problem.subdomain(), problem);
-    ASSERT_NE(selection.kind, UniverseKind::INF64) << root;
-    selection.kind == UniverseKind::B32 ? ++num_bounded : ++num_inf;
+    ASSERT_EQ(why_unsound<Itv8Inf>(*problem.subdomain(), problem), "") << root;
+    const bool is_bounded = why_unsound<Itv8Bounded>(*problem.subdomain(), problem).empty();
+    is_bounded ? ++num_bounded : ++num_inf;
     for(int j = 0; j < 8; ++j) {
       Box box = j == 0 ? root : Box{random_sub(root.x), random_sub(root.y), random_sub(root.z)};
       Outcome expected = run<Itv64Inf>(op, box);
       EXPECT_TRUE(same(run<Itv8Inf>(op, box), expected)) << "inf8 on " << box;
-      if(selection.kind == UniverseKind::B32) {
+      if(is_bounded) {
         CheckedArithmetic::overflow = false;
         run<Itv8Checked>(op, box);
         EXPECT_FALSE(CheckedArithmetic::overflow) << "overflow on " << box << " with root " << root;
@@ -153,40 +154,86 @@ TEST_P(UniverseSelectionTest, SameAs64Bits) {
 INSTANTIATE_TEST_SUITE_P(Operators, UniverseSelectionTest, ::testing::Values(
   PIROp::ZADD, PIROp::ZMUL, PIROp::ZMIN, PIROp::ZMAX, PIROp::ZTDIV, PIROp::ZFDIV, PIROp::ZCDIV, PIROp::ZEDIV, PIROp::ZEQ, PIROp::ZLEQ));
 
-static UniverseKind select32(PIROp op, Itv64Inf x, Itv64Inf y, Itv64Inf z) {
+static UniverseKind select(PIROp op, Itv64Inf x, Itv64Inf y, Itv64Inf z) {
   Prop problem = make_problem(op, Box{x, y, z});
-  return select_universe<int>(*problem.subdomain(), problem).kind;
+  return select_universe(*problem.subdomain(), problem).kind;
+}
+
+template <class Itv>
+static bool is_sound(PIROp op, Itv64Inf x, Itv64Inf y, Itv64Inf z) {
+  Prop problem = make_problem(op, Box{x, y, z});
+  return why_unsound<Itv>(*problem.subdomain(), problem).empty();
+}
+
+TEST(UniverseSelection, Limits16) {
+  const long long limit = std::numeric_limits<short>::max() - 2;
+  const Itv64Inf s(0, 10);
+  EXPECT_EQ(select(PIROp::ZADD, s, s, s), UniverseKind::B16);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(1 - limit, limit - 1), s, s), UniverseKind::B16);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(0, limit), s, s), UniverseKind::B32);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(-limit, 0), s, s), UniverseKind::B32);
+  EXPECT_EQ(select(PIROp::ZADD, Itv64Inf(0, limit - 10), s, s), UniverseKind::B16);
+  EXPECT_EQ(select(PIROp::ZADD, Itv64Inf(0, limit - 9), s, s), UniverseKind::B32);
+  // The domains fit in 16 bits, but not the product.
+  EXPECT_EQ(select(PIROp::ZMUL, s, Itv64Inf(0, 181), Itv64Inf(0, 181)), UniverseKind::B16);
+  EXPECT_EQ(select(PIROp::ZMUL, s, Itv64Inf(0, 182), Itv64Inf(0, 182)), UniverseKind::B32);
+  EXPECT_TRUE(is_sound<Itv16Inf>(PIROp::ZMUL, s, Itv64Inf(0, 182), Itv64Inf(0, 182)));
 }
 
 TEST(UniverseSelection, Limits32) {
   const long long limit = std::numeric_limits<int>::max() - 2;
   const Itv64Inf s(0, 10);
-  EXPECT_EQ(select32(PIROp::ZADD, s, s, s), UniverseKind::B32);
-  EXPECT_EQ(select32(PIROp::ZMIN, Itv64Inf(0, limit - 1), s, s), UniverseKind::B32);
-  EXPECT_EQ(select32(PIROp::ZMIN, Itv64Inf(0, limit), s, s), UniverseKind::INF64);
-  EXPECT_EQ(select32(PIROp::ZMIN, Itv64Inf(-limit, 0), s, s), UniverseKind::INF64);
-  EXPECT_EQ(select32(PIROp::ZMIN, Itv64Inf(-(1LL << 40), 1LL << 40), s, s), UniverseKind::INF64);
-  EXPECT_EQ(select32(PIROp::ZMIN, Itv64Inf::top(), s, s), UniverseKind::INF64);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(0, limit - 1), s, s), UniverseKind::B32);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(0, limit), s, s), UniverseKind::INF64);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(-limit, 0), s, s), UniverseKind::INF64);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(-(1LL << 40), 1LL << 40), s, s), UniverseKind::INF64);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf::top(), s, s), UniverseKind::INF64);
   // The width of the domain is not representable, but it is computed in 64 bits when branching.
-  EXPECT_EQ(select32(PIROp::ZMIN, Itv64Inf(-(1LL << 30), 1LL << 30), s, s), UniverseKind::B32);
-  EXPECT_EQ(select32(PIROp::ZMIN, Itv64Inf(1 - limit, limit - 1), s, s), UniverseKind::B32);
-  EXPECT_EQ(select32(PIROp::ZADD, Itv64Inf(0, limit - 10), s, s), UniverseKind::B32);
-  EXPECT_EQ(select32(PIROp::ZADD, Itv64Inf(0, limit - 9), s, s), UniverseKind::INF32);
-  EXPECT_EQ(select32(PIROp::ZMUL, s, Itv64Inf(0, 46340), Itv64Inf(0, 46340)), UniverseKind::B32);
-  EXPECT_EQ(select32(PIROp::ZMUL, s, Itv64Inf(0, 46341), Itv64Inf(0, 46341)), UniverseKind::INF32);
-  EXPECT_EQ(select32(PIROp::ZFDIV, Itv64Inf(0, 1 << 16), s, Itv64Inf(1, 1 << 15)), UniverseKind::INF32);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(-(1LL << 30), 1LL << 30), s, s), UniverseKind::B32);
+  EXPECT_EQ(select(PIROp::ZMIN, Itv64Inf(1 - limit, limit - 1), s, s), UniverseKind::B32);
+  EXPECT_EQ(select(PIROp::ZADD, Itv64Inf(0, limit - 10), s, s), UniverseKind::B32);
+  EXPECT_EQ(select(PIROp::ZADD, Itv64Inf(0, limit - 9), s, s), UniverseKind::INF32);
+  EXPECT_EQ(select(PIROp::ZMUL, s, Itv64Inf(0, 46340), Itv64Inf(0, 46340)), UniverseKind::B32);
+  EXPECT_EQ(select(PIROp::ZMUL, s, Itv64Inf(0, 46341), Itv64Inf(0, 46341)), UniverseKind::INF32);
+  EXPECT_EQ(select(PIROp::ZFDIV, Itv64Inf(0, 1 << 16), s, Itv64Inf(1, 1 << 15)), UniverseKind::INF32);
 }
 
-/** The same comparison with the universes used by Turbo, with domains and results close to 2^31. */
-class Overflow32Test : public ::testing::TestWithParam<PIROp> {};
+/** The limit is the largest integer `2^digits - 1` such that all the smaller ones are represented exactly, and not the largest floating-point number. */
+template <class Bounded, class Inf>
+static void test_floating_point_limits(int digits) {
+  const long long limit = (1LL << digits) - 2;
+  const Itv64Inf s(0, 10);
+  for(const Itv64Inf& x : {Itv64Inf(0, limit - 1), Itv64Inf(1 - limit, limit - 1)}) {
+    EXPECT_TRUE(is_sound<Bounded>(PIROp::ZMIN, x, s, s)) << x;
+    EXPECT_TRUE(is_sound<Inf>(PIROp::ZMIN, x, s, s)) << x;
+    // `x + z` is not represented exactly.
+    EXPECT_FALSE(is_sound<Bounded>(PIROp::ZADD, x, s, s)) << x;
+    EXPECT_TRUE(is_sound<Inf>(PIROp::ZADD, x, s, s)) << x;
+    // This product overflows 64 bits with `double`.
+    EXPECT_FALSE(is_sound<Bounded>(PIROp::ZMUL, s, x, x)) << x;
+    EXPECT_FALSE(is_sound<Bounded>(PIROp::ZFDIV, x, s, x)) << x;
+    EXPECT_TRUE(is_sound<Inf>(PIROp::ZMUL, s, x, x)) << x;
+  }
+  for(const Itv64Inf& x : {Itv64Inf(0, limit), Itv64Inf(-limit, 0), Itv64Inf::top(), Itv64Inf(0, std::numeric_limits<long long>::max() - 1)}) {
+    EXPECT_FALSE(is_sound<Bounded>(PIROp::ZMIN, x, s, s)) << x;
+    EXPECT_FALSE(is_sound<Inf>(PIROp::ZMIN, x, s, s)) << x;
+  }
+}
 
-TEST_P(Overflow32Test, SameAs64Bits) {
-  const PIROp op = GetParam();
+TEST(UniverseSelection, LimitsFloat) { test_floating_point_limits<ItvFloatBounded, ItvFloatInf>(24); }
+TEST(UniverseSelection, LimitsDouble) { test_floating_point_limits<ItvDoubleBounded, ItvDoubleInf>(53); }
+
+/** The same comparison with the universes used by Turbo, with domains and results close to their limits. */
+class OverflowTest : public ::testing::TestWithParam<PIROp> {};
+
+template <class Bounded, class Inf>
+static void compare_with_64_bits(PIROp op) {
   const bool reified = op == PIROp::ZEQ || op == PIROp::ZLEQ;
   std::mt19937_64 rng(static_cast<int>(op) + 1);
   auto uniform = [&](long long l, long long u) { return std::uniform_int_distribution<long long>(l, u)(rng); };
-  const long long max = std::numeric_limits<int>::max() - 3; // The largest value accepted in a 32-bit universe.
-  const long long scales[] = {3, 1000, 46340, 46342, max / 2, max};
+  const long long max = static_cast<long long>(Inf::arithmetic_type::largest()) - 2; // The largest value accepted in these universes.
+  const long long root = static_cast<long long>(std::sqrt(static_cast<double>(max)));
+  const long long scales[] = {3, std::min(1000LL, root / 2), root, root + 2, max / 2, max};
   // A value often close to a bound, to zero, or to the limits.
   auto value = [&](long long l, long long u) {
     long long k = uniform(0, 3);
@@ -198,19 +245,19 @@ TEST_P(Overflow32Test, SameAs64Bits) {
   };
   auto root_itv = [&]() { long long s = scales[uniform(0, 5)]; return itv(-s, s); };
   int num_bounded = 0, num_inf = 0;
-  for(int i = 0; i < 20000 && !HasFailure(); ++i) {
+  for(int i = 0; i < 20000 && !::testing::Test::HasFailure(); ++i) {
     Box root{reified ? Itv64Inf(0, 1) : root_itv(), root_itv(), root_itv()};
     Prop problem = make_problem(op, root);
-    auto selection = select_universe<int>(*problem.subdomain(), problem);
-    ASSERT_NE(selection.kind, UniverseKind::INF64) << root << ": " << selection.reason;
-    selection.kind == UniverseKind::B32 ? ++num_bounded : ++num_inf;
+    ASSERT_EQ(why_unsound<Inf>(*problem.subdomain(), problem), "") << root;
+    const bool is_bounded = why_unsound<Bounded>(*problem.subdomain(), problem).empty();
+    is_bounded ? ++num_bounded : ++num_inf;
     for(int j = 0; j < 8; ++j) {
       auto sub = [&](const Itv64Inf& r) { return itv(r.lb().load(), r.ub().load()); };
       Box box = j == 0 ? root : Box{sub(root.x), sub(root.y), sub(root.z)};
       Outcome expected = run<Itv64Inf>(op, box);
-      EXPECT_TRUE(same(run<Itv32Inf>(op, box), expected)) << "inf32 on " << box;
-      if(selection.kind == UniverseKind::B32) {
-        EXPECT_TRUE(same(run<Itv32Bounded>(op, box), expected)) << "b32 on " << box;
+      EXPECT_TRUE(same(run<Inf>(op, box), expected)) << name_of_abstract_domain<Inf>() << " on " << box;
+      if(is_bounded) {
+        EXPECT_TRUE(same(run<Bounded>(op, box), expected)) << name_of_abstract_domain<Bounded>() << " on " << box;
       }
     }
   }
@@ -218,7 +265,12 @@ TEST_P(Overflow32Test, SameAs64Bits) {
   EXPECT_TRUE(can_overflow(op) ? num_inf > 1000 : num_inf == 0) << num_inf;
 }
 
-INSTANTIATE_TEST_SUITE_P(Operators, Overflow32Test, ::testing::Values(
+TEST_P(OverflowTest, Itv16) { compare_with_64_bits<Itv16Bounded, Itv16Inf>(GetParam()); }
+TEST_P(OverflowTest, Itv32) { compare_with_64_bits<Itv32Bounded, Itv32Inf>(GetParam()); }
+TEST_P(OverflowTest, Float) { compare_with_64_bits<ItvFloatBounded, ItvFloatInf>(GetParam()); }
+TEST_P(OverflowTest, Double) { compare_with_64_bits<ItvDoubleBounded, ItvDoubleInf>(GetParam()); }
+
+INSTANTIATE_TEST_SUITE_P(Operators, OverflowTest, ::testing::Values(
   PIROp::ZADD, PIROp::ZMUL, PIROp::ZMIN, PIROp::ZMAX, PIROp::ZTDIV, PIROp::ZFDIV, PIROp::ZCDIV, PIROp::ZEDIV, PIROp::ZEQ, PIROp::ZLEQ));
 
 /** With domains up to the limits of 64 bits, and infinite bounds, no solution is lost, and an assignment is a solution only if it is one over the integers (computed in 128 bits). */
@@ -310,7 +362,7 @@ INSTANTIATE_TEST_SUITE_P(Operators, Overflow64Test, ::testing::Values(
 TEST(UniverseSelection, DomainLargerThan64Bits) {
   const Itv64Inf s(0, 10);
   const long long max = std::numeric_limits<long long>::max() - 1;
-  EXPECT_EQ(select32(PIROp::ZADD, Itv64Inf(-max, max), Itv64Inf(-max, max), Itv64Inf(-max, max)), UniverseKind::INF64);
-  EXPECT_EQ(select32(PIROp::ZMIN, s, s, Itv64Inf(0, max + 1)), UniverseKind::INF64);
-  EXPECT_EQ(select32(PIROp::ZMIN, s, s, Itv64Inf(-max - 2, 0)), UniverseKind::INF64);
+  EXPECT_EQ(select(PIROp::ZADD, Itv64Inf(-max, max), Itv64Inf(-max, max), Itv64Inf(-max, max)), UniverseKind::INF64);
+  EXPECT_EQ(select(PIROp::ZMIN, s, s, Itv64Inf(0, max + 1)), UniverseKind::INF64);
+  EXPECT_EQ(select(PIROp::ZMIN, s, s, Itv64Inf(-max - 2, 0)), UniverseKind::INF64);
 }

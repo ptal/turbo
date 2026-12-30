@@ -484,9 +484,9 @@ __global__ void reduce_blocks(UnifiedData<Itv>*, GridData<Itv>*);
 template <class Itv>
 __global__ void deallocate_global_data(bt::unique_ptr<GridData<Itv>, bt::global_allocator>*);
 
-/** The universe used for solving: the lightest one, unless a heavier one is chosen by the option `-universe`. */
+/** The universe used for solving: the lightest one, unless another sound universe is chosen by the option `-universe`. */
 UniverseKind choose_universe(const CP<Itv64Inf>& cp) {
-  UniverseSelection selection = select_universe<int>(*cp.store, *cp.iprop);
+  UniverseSelection selection = select_universe(*cp.store, *cp.iprop);
   if(cp.config.verbose_solving >= 1) {
     printf("%% Lightest sound universe: %s%s%s.\n", name_of_universe(selection.kind),
       selection.reason.empty() ? "" : ", because ", selection.reason.c_str());
@@ -494,9 +494,11 @@ UniverseKind choose_universe(const CP<Itv64Inf>& cp) {
   if(cp.config.universe == UniverseKind::AUTO) {
     return selection.kind;
   }
-  if(cp.config.universe < selection.kind) {
+  std::string reason = dispatch_universe(cp.config.universe,
+    [&]<class Itv>(std::type_identity<Itv>) { return why_unsound<Itv>(*cp.store, *cp.iprop); });
+  if(!reason.empty()) {
     printf("%% ERROR: The universe `-universe %s` is not safe for this instance, because %s. Use `-universe %s` or `-universe auto`.\n",
-      name_of_universe(cp.config.universe), selection.reason.c_str(), name_of_universe(selection.kind));
+      name_of_universe(cp.config.universe), reason.c_str(), name_of_universe(selection.kind));
     exit(EXIT_FAILURE);
   }
   return cp.config.universe;
@@ -517,11 +519,7 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
     cp.print_mzn_statistics();
     return;
   }
-  switch(choose_universe(cp)) {
-    case UniverseKind::B32: solve<Itv32Bounded>(cp, start); break;
-    case UniverseKind::INF32: solve<Itv32Inf>(cp, start); break;
-    default: solve<Itv64Inf>(cp, start); break;
-  }
+  dispatch_universe(choose_universe(cp), [&]<class Itv>(std::type_identity<Itv>) { solve<Itv>(cp, start); });
 }
 
 /** Solve the preprocessed problem `cp` on the GPU, where the domains of the variables are converted to `Itv`. */
@@ -588,7 +586,8 @@ void solve(CP<Itv64Inf>& cp, const std::chrono::steady_clock::time_point& start)
     uroot.config.print_mzn_statistics();
     uroot.stats.print_mzn_statistics(uroot.config.verbose_solving);
     if(uroot.objective.is_optimization() && uroot.stats.solutions > 0) {
-      uroot.stats.print_mzn_objective(uroot.best->project(uroot.objective.objective_var().vid()), uroot.objective.is_minimization());
+      // Converted in 64 bits because the floating-point bounds are not printed as integers.
+      uroot.stats.print_mzn_objective(Itv64Inf(uroot.best->project(uroot.objective.objective_var().vid())), uroot.objective.is_minimization());
     }
     unified_data->root.stats.print_mzn_end_stats();
   }
@@ -735,8 +734,10 @@ __global__ void initialize_global_data(
     block_data.timer = block_data.stats.stop_timer(Timer::KIND, block_data.timer); \
   }
 
+/** The number of registers is limited such that 4 blocks (2 with 64-bit bounds) can be resident on each SM. */
 template <class Itv>
-__global__ void gpu_barebones_solve(UnifiedData<Itv>* unified_data, GridData<Itv>* grid_data) {
+__global__ __launch_bounds__(CUDA_THREADS_PER_BLOCK, (sizeof(typename Itv::value_type) <= 4 ? 4 : 2))
+void gpu_barebones_solve(UnifiedData<Itv>* unified_data, GridData<Itv>* grid_data) {
   /** The pools of the components in shared memory must start at an address aligned on 16 bytes (see `MemoryConfig::bytes`). */
   extern __shared__ __align__(16) unsigned char shared_mem[];
   auto& config = unified_data->root.config;
@@ -1149,7 +1150,7 @@ __device__ INLINE void propagate(UnifiedData<Itv>& unified_data, GridData<Itv>& 
           block_data.stats.solutions++;
           if(config.verbose_solving >= 2) {
             grid_data.print_lock.acquire();
-            printf("%% objective="); block_data.best_bound.print(); printf("\n");
+            printf("%% objective=%lld\n", static_cast<long long int>(block_data.best_bound.load()));
             grid_data.print_lock.release();
           }
         }
