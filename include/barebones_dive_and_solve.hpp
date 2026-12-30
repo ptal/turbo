@@ -937,11 +937,13 @@ __global__ void gpu_barebones_solve(UnifiedData<Itv>* unified_data, GridData<Itv
             __syncthreads();
           }
           else {
+            // The depth is only incremented if a decision is pushed.
+            const int depth_before_split = block_data.depth;
             block_data.split(has_changed, grid_data->search_strategies);
             __syncthreads();
             // Split was not able to split a domain. It means that the search strategy is not complete due to unsplittable infinite domains.
             // We trigger backtracking, and set exhaustive to `false`.
-            if(block_data.decisions[block_data.depth - 1].var == -1) {
+            if(block_data.decisions[depth_before_split].var == -1) {
               is_leaf_node = true;
               block_data.stats.exhaustive = false;
               if(threadIdx.x == 0 && config.verbose_solving >= 1) { printf("%% WARNING: infinite element detected during branching, search is not exhaustive\n");}

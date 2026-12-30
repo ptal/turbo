@@ -1,0 +1,8 @@
+% The domains are representable in 32 bits, but the sum `x + y` can be 4294967280.
+% universe: pir_itv32_z
+var 0..2147483640: x :: output_var;
+var 0..2147483640: y :: output_var;
+var 0..2147483643: z :: output_var;
+constraint int_plus(x, y, z);
+constraint int_le(1000, y);
+solve :: int_search([z, x], input_order, indomain_max, complete) maximize z;

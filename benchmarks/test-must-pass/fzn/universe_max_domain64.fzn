@@ -1,0 +1,18 @@
+% The domains are the largest finite ones over 64 bits: their width, and most sums, are not representable in 64 bits.
+% universe: pir_itv64_z
+var -9223372036854775806..9223372036854775806: x :: output_var;
+var -9223372036854775806..9223372036854775806: w :: output_var;
+var 5..10: y :: output_var;
+var bool: b1;
+var bool: b2;
+var 0..1: i1;
+var 0..1: i2;
+var -9223372036854775806..9223372036854775806: obj :: output_var;
+constraint int_lin_eq([1, 1], [x, y], 9223372036854775800);
+constraint int_eq_reif(w, 4000000000000000000, b1);
+constraint int_le_reif(w, -4000000000000000000, b2);
+constraint bool2int(b1, i1);
+constraint bool2int(b2, i2);
+constraint int_lin_le([-1, -1], [i1, i2], -1);
+constraint int_lin_eq([1, -1, -1], [x, i2, obj], 0);
+solve :: int_search([w, x], input_order, indomain_split, complete) maximize obj;

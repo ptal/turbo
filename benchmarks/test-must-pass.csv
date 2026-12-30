@@ -34,6 +34,12 @@
 "benchmarks/test-must-pass/fzn/universe_product_overflow.fzn",2000050000
 "benchmarks/test-must-pass/fzn/universe_unbounded.fzn",2
 "benchmarks/test-must-pass/fzn/universe_bounded.fzn",100
+"benchmarks/test-must-pass/fzn/universe_max_domain64.fzn",9223372036854775795
+"benchmarks/test-must-pass/fzn/universe_domain_beyond64.fzn",2
+"benchmarks/test-must-pass/fzn/universe_domain_beyond64_propagated.fzn",599
+"benchmarks/test-must-pass/fzn/universe_product_overflow64.fzn",9223372033963249500
+"benchmarks/test-must-pass/fzn/universe_sum_overflow32.fzn",2147483643
+"benchmarks/test-must-pass/fzn/universe_infinite_leaf.fzn",9223372000000000000
 "benchmarks/test-must-pass/xcsp3/cumulative.xml",0
 "benchmarks/test-must-pass/xcsp3/dom_list_holes.xml",5
 "benchmarks/test-must-pass/xcsp3/dom_mixed_ranges.xml",4
@@ -162,3 +168,4 @@
 "benchmarks/test-must-pass/tcn/dump_sudoku_opt2.tcn",-2
 "benchmarks/test-must-pass/tcn/dump_sudoku_opt2_max.tcn",-2
 "benchmarks/test-must-pass/tcn/dump_logic_xor.tcn",-7
+"benchmarks/test-must-pass/tcn/domain_beyond64.tcn",6000000000
