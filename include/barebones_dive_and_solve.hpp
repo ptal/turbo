@@ -194,8 +194,9 @@ struct BlockData {
    * \param has_changed: A Boolean in shared memory.
    * \param strategies: A sequence of strategies.
    * \precondition: We must not be on a leaf node.
+   * \return `true` if it found a variable to split on, `false` otherwise.
    */
-  __device__ INLINE void split(bool& has_changed, const strategies_type& strategies) {
+  __device__ INLINE bool split(bool& has_changed, const strategies_type& strategies) {
     using LB2 = typename Itv::lb_type::basic_type;
     using UB2 = typename Itv::ub_type::basic_type;
     __shared__ UB<int> idx;
@@ -233,7 +234,7 @@ struct BlockData {
       __syncthreads();
       // If we could find a variable with the current strategy, we return.
       if(decisions[currentDepth].var != -1) {
-        return;
+        return true;
       }
       if(threadIdx.x == 0) {
         current_strategy++;
@@ -241,6 +242,7 @@ struct BlockData {
       }
     }
     // `input_order_split` and `lattice_smallest_split` have a `__syncthreads()` before reading next_unassigned_var.
+    return false;
   }
 
   /** Select the next unassigned variable with a finite interval in the array `strategy.vars()` or `store` if the previous one is empty.
@@ -811,11 +813,9 @@ __global__ void gpu_barebones_solve(UnifiedData<Itv>* unified_data, GridData<Itv
       propagate(*unified_data, *grid_data, block_data, fp_engine, stop, has_changed, is_leaf_node);
       __syncthreads();
       if(!is_leaf_node) {
-        block_data.split(has_changed, grid_data->search_strategies);
-        __syncthreads();
+        if(!block_data.split(has_changed, grid_data->search_strategies)) {
         // Split was not able to split a domain. It means that the search strategy is not complete due to unsplittable infinite domains.
         // We skip the subtree, and set exhaustive to `false`.
-        if(block_data.decisions[0].var == -1) {
           is_leaf_node = true;
           block_data.stats.exhaustive = false;
           if(threadIdx.x == 0 && config.verbose_solving >= 1) { printf("%% WARNING: infinite element detected during branching, search is not exhaustive\n");}
@@ -931,13 +931,9 @@ __global__ void gpu_barebones_solve(UnifiedData<Itv>* unified_data, GridData<Itv
             __syncthreads();
           }
           else {
-            // The depth is only incremented if a decision is pushed.
-            const int depth_before_split = block_data.depth;
-            block_data.split(has_changed, grid_data->search_strategies);
-            __syncthreads();
-            // Split was not able to split a domain. It means that the search strategy is not complete due to unsplittable infinite domains.
-            // We trigger backtracking, and set exhaustive to `false`.
-            if(block_data.decisions[depth_before_split].var == -1) {
+            if(!block_data.split(has_changed, grid_data->search_strategies)) {
+              // Split was not able to split a domain. It means that the search strategy is not complete due to unsplittable infinite domains.
+              // We trigger backtracking, and set exhaustive to `false`.
               is_leaf_node = true;
               block_data.stats.exhaustive = false;
               if(threadIdx.x == 0 && config.verbose_solving >= 1) { printf("%% WARNING: infinite element detected during branching, search is not exhaustive\n");}
