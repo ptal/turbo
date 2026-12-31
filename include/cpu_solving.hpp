@@ -1457,11 +1457,11 @@ inline void eps_driver(const SharedProblem& P, Worker& W, SharedProgress& G, CPT
 
     // C. Back to the problem root, which is where the dive reads the path from. Restoring is
     //    skipped on the first pass only because the store is already there: section A left it
-    //    at the root and drained the queue.
+    //    at the root and drained the queue. The queue is left empty after a restore too: the
+    //    snapshot is a fixpoint, so no constraint has anything to do before the first decision.
     if(!at_problem_root) {
       W.wl.reset();                       // an is_bot early exit can leave stale entries behind
       W.store.restore(W.problem_root_snapshot);
-      W.wl.activate_all();
     }
     at_problem_root = false;
     W.current_strategy    = P.dive_first_strategy;
