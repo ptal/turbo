@@ -33,8 +33,9 @@
 //   a live claim does not dive at all. On an optimization problem num_solutions is a different
 //   quantity -- it counts the improving solutions walked through on the way to the optimum, so
 //   it depends on how good the shared bound was when a worker got there -- and -n does not bound
-//   it. `exhaustive`, and so the final separator, is order-dependent for the same reason, though
-//   the optimum itself is never wrong: only the claim that it was proven.
+//   it. With -i fewer solutions may be printed than counted, because only those that improve on
+//   every worker's are printed. `exhaustive`, and so the final separator, is order-dependent for
+//   the same reason, though the optimum itself is never wrong: only the claim that it was proven.
 // - -cutnodes is a PER-WORKER budget, so -p N may explore up to N times the nodes asked for.
 
 #ifndef TURBO_CPU_SOLVING_HPP
@@ -949,6 +950,7 @@ inline void push_decision(Worker& W, SharedProgress& G, int x, ValueOrder vo) {
 inline bool record_solution(const SharedProblem& P, Worker& W, SharedProgress& G, CPT& cp,
                             const std::chrono::steady_clock::time_point& start) {
   bool reached_limit = false;
+  bool improves_on_peers = true;   // satisfaction: there is nothing to improve on, print them all
   if(P.obj_vid >= 0) {
     value_t v = W.store.project(P.obj_vid).lb().load();
     if(W.has_best && v >= W.best_bound) { return false; }
@@ -957,7 +959,7 @@ inline bool record_solution(const SharedProblem& P, Worker& W, SharedProgress& G
     // Publishing the bound is not applying it: it changes no input of a split, so it cannot
     // change how the problem is carved into subproblems, and without it a bound found here
     // would prune only this worker's own subtrees.
-    G.publish_bound(v);
+    improves_on_peers = G.publish_bound(v);
     W.stats.timers.update_timer(Timer::LATEST_BEST_OBJ_FOUND, start);
   }
   // Satisfaction only: an optimization run keeps going until the tree is exhausted, because
@@ -982,14 +984,20 @@ inline bool record_solution(const SharedProblem& P, Worker& W, SharedProgress& G
   }
   W.store.extract(W.best_store);      // vstore.hpp:373-378 -- copies the whole data array and marks it non-bot
   ++W.stats.solutions;
-  if(cp.is_printing_intermediate_sol()) {
+  // The objective values printed with -i must only ever improve: a FlatZinc reader takes the last
+  // solution before `==========` for the optimum. Beating this worker's own best is therefore not
+  // enough, it has to beat every worker's.
+  if(improves_on_peers && cp.is_printing_intermediate_sol()) {
     // Only stdout needs protecting here, and the reason is narrower than "this is all reading".
     // CP::print_solution(const BestStore&) is NOT a const member and it does reach `cp.stats`,
     // through stats.print_mzn_separator(); that one is const and prints a separator and nothing
     // else, so nothing in `cp` is written -- but a change to either function can make that false
     // without touching a line here.
     std::lock_guard<std::mutex> printing(G.print_lock);
-    cp.print_solution(W.best_store);
+    // Asked again under the lock, since a peer may have found better while this worker waited.
+    if(P.obj_vid < 0 || W.best_bound == G.global_best_bound.load()) {
+      cp.print_solution(W.best_store);
+    }
   }
   if(reached_limit) {
     // This solution is the last one the limit allows, so it is reported and then the whole run
