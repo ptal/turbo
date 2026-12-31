@@ -193,10 +193,10 @@ struct SharedProblem {
   }
 
   // Copy and move construction are disabled. WorklistQueue binds const references straight
-  // into this object's csr and csr_offset vectors; moving or copying a SharedProblem would
-  // leave a live WorklistQueue pointing at a vector that has been emptied or left behind,
-  // silently turning into zero constraints instead of a crash. Pass SharedProblem by
-  // reference, never by value.
+  // into this object's csr and csr_offset vectors: a move would leave a live queue reading
+  // emptied vectors through a null pointer, and a copy would leave it dangling once the
+  // original is destroyed. Deleting both turns either mistake into a compile error. Pass
+  // SharedProblem by reference, never by value.
   SharedProblem(const SharedProblem&) = delete;
   SharedProblem(SharedProblem&&) = delete;
 };
@@ -1130,8 +1130,10 @@ inline bool dive_to_subproblem(const SharedProblem& P, Worker& W, SharedProgress
   // Both leaf exits below claim a subtree `remaining_depth` levels deep, which is exact BECAUSE
   // the decrement happens after them, at the bottom of the loop: at a leaf the path has consumed
   // k's bits d-1 .. remaining_depth and no more. The claim also stays inside this loop, never
-  // hoisted out of it: the loop condition is what guarantees a depth of at least 1, and claiming
-  // a 0-deep subtree would answer "someone else reports" for a subtree nobody claimed.
+  // hoisted out of it: the loop condition is what guarantees a depth of at least 1. At depth 0
+  // the node is the subproblem root itself, which belongs to index k alone, so there is nothing
+  // to claim. claim_settled guards against such a call (an assert, and `true` in a release
+  // build), so the mistake would cost a duplicate report at worst, never a lost solution.
   while(remaining_depth > 0) {
     // A dive level is a node like any other, so the deadline is evaluated here too and not only
     // at the two ends of the dive: a decomposition deep enough to matter is thousands of dives
@@ -1407,10 +1409,10 @@ inline void eps_driver(const SharedProblem& P, Worker& W, SharedProgress& G, CPT
   //    restores before carving out its subproblem, and it has to be a fixpoint for the reason
   //    given at Worker::root_snapshot. No node is counted here -- the root node is counted by
   //    the first level of the dive, or by the search loop when there is nothing to dive.
-  //    `fixpoint_iterations` IS counted, and every worker runs this stage, so at -p N the
-  //    reported total contains N root propagations rather than one. Duplicated deliberately: it
-  //    is what makes every worker's dive start from an identical store, which is the determinism
-  //    the partition rests on (see dive_to_subproblem).
+  //    Every worker has to dive from an identical store, which is the determinism the partition
+  //    rests on (see dive_to_subproblem), and gets one by running this same propagation itself.
+  //    Propagating once before the workers are cloned would do as well. `fixpoint_iterations`
+  //    therefore contains N root propagations at -p N rather than one.
   W.wl.activate_all();
   auto root_timer = W.stats.start_timer_host();
   W.stats.fixpoint_iterations += fixpoint_step(W);
