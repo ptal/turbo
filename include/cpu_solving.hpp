@@ -414,6 +414,22 @@ public:
   }
 };
 
+/** How many levels of the current branch a worker keeps, see save_node. Backtracking mostly goes up
+ *  by a few levels, so more of them hardly helps, and each one costs a whole store per worker. */
+constexpr int saved_levels = 16;
+
+/** A node to backtrack to: its propagated store and its cursor. Both are needed, because the cursor
+ *  of a deeper node would skip variables that are unassigned again, and solutions would be lost. */
+template <class Itv>
+struct SavedNode {
+  typename IStore<Itv>::template snapshot_type<StoreAlloc<Itv>> store;
+  int strategy;
+  int next_var;
+  int depth;    // -1 if nothing was saved here yet
+
+  explicit SavedNode(const StoreAlloc<Itv>& alloc): store(alloc), strategy(0), next_var(0), depth(-1) {}
+};
+
 /** The search state of one thread. Its domains are owned by a WorkerSlot. */
 template <class Itv>
 struct Worker {
@@ -423,12 +439,14 @@ struct Worker {
   IProp<Itv>& iprop;
   // The propagated root of the problem, restored before each dive. Set by eps_driver.
   typename IStore<Itv>::template snapshot_type<StoreAlloc<Itv>> problem_root_snapshot;
-  // The propagated root of the current subproblem, restored on each backtrack. Set by
-  // solve_subproblem.
+  // The propagated root of the current subproblem, used to backtrack to the nodes that are not in
+  // `saved_nodes`. Set by solve_subproblem.
   typename IStore<Itv>::template snapshot_type<StoreAlloc<Itv>> root_snapshot;
   // The cursor at that root, restored together with it.
   int root_strategy;
   int root_next_var;
+  // The node at depth d is in saved_nodes[d % saved_levels], see save_node.
+  std::vector<SavedNode<Itv>> saved_nodes;
 
   // Search state
   battery::vector<LightBranch<Itv>> decisions;
@@ -457,6 +475,7 @@ struct Worker {
    , problem_root_snapshot(store.snapshot(store.get_allocator()))
    , root_snapshot(store.snapshot(store.get_allocator()))
    , root_strategy(P.solve_first_strategy), root_next_var(0)
+   , saved_nodes(saved_levels, SavedNode<Itv>(store.get_allocator()))
    , decisions(64)
    , depth(0)
    , current_strategy(P.dive_first_strategy), next_unassigned_var(0)
@@ -922,11 +941,57 @@ inline bool dive_to_subproblem(const SharedProblem<Itv>& P, Worker<Itv>& W, Shar
   return true;
 }
 
+/** Save the current node before branching on it, unless it is the root, which has its own snapshot.
+ *  It takes the place of the node saved `saved_levels` levels above. */
+template <class Itv>
+inline void save_node(Worker<Itv>& W) {
+  if(W.depth == 0) { return; }
+  auto& node = W.saved_nodes[W.depth % saved_levels];
+  // Copied in place: VStore::snapshot would allocate memory at every node.
+  node.store.resize(W.store.vars());
+  for(int i = 0; i < W.store.vars(); ++i) {
+    node.store[i] = W.store[i];
+  }
+  node.strategy = W.current_strategy;
+  node.next_var = W.next_unassigned_var;
+  node.depth = W.depth;
+}
+
+/** Go back to the node at `depth` on the current branch. `W.wl` must be empty.
+ *
+ *  A saved node with the same depth is the right one: the node at `depth` was saved when the search
+ *  branched on it, and only deeper nodes were saved since then. This also holds with the nodes left
+ *  by the previous subproblem, so they need not be cleared.
+ *
+ *  VStore::restore only widens the domains, so the current store must be included in the saved one.
+ *  It is: domains only shrink below a node, and after a replay from the root, the nodes above the
+ *  replayed one are never restored directly, since they were replaced before it. */
+template <class Itv>
+inline void restore_node(Worker<Itv>& W, int depth) {
+  const auto& node = W.saved_nodes[depth % saved_levels];
+  if(node.depth == depth) {
+    // The saved store is a fixpoint: there is nothing to propagate.
+    W.store.restore(node.store);
+    W.current_strategy    = node.strategy;
+    W.next_unassigned_var = node.next_var;
+    return;
+  }
+  // The root is a fixpoint too, so only the constraints of the replayed decisions have to run.
+  W.store.restore(W.root_snapshot);
+  W.current_strategy    = W.root_strategy;
+  W.next_unassigned_var = W.root_next_var;
+  for(int i = 0; i < depth; ++i) {
+    if(W.store.embed(W.decisions[i].var, W.decisions[i].current())) {
+      W.wl.activate(W.decisions[i].var);
+    }
+  }
+}
+
 /** Search the whole subtree below the current store. */
 template <class Itv>
 inline void solve_subproblem(const SharedProblem<Itv>& P, Worker<Itv>& W, SharedProgress<Itv>& G, CP<Itv>& cp,
                              const std::chrono::steady_clock::time_point& start) {
-  // On a leaf, backtrack by restoring the subproblem root and replaying the decisions.
+  // On a leaf, go back to the closest node with a child left to explore, see restore_node.
   while(true) {
     if(worker_must_stop(W, G, cp, start)) {
       break;
@@ -982,6 +1047,7 @@ inline void solve_subproblem(const SharedProblem<Itv>& P, Worker<Itv>& W, Shared
       int x = -1;  ValueOrder vo;
       auto r = cpu::select_branching_var(P, W, x, vo);
       if(r == cpu::SelectResult::SPLIT) {
+        cpu::save_node(W);
         cpu::push_decision(W, G, x, vo);
         auto& b = W.decisions[W.depth - 1];
         if(cp.config.verbose_solving >= 3) {
@@ -1018,17 +1084,8 @@ inline void solve_subproblem(const SharedProblem<Itv>& P, Worker<Itv>& W, Shared
       W.depth = next_depth;
 
       W.wl.reset();                         // an is_bot early exit can leave stale entries behind
-      // The snapshot is a fixpoint, so only the constraints of the replayed decisions have to run.
-      W.store.restore(W.root_snapshot);
-      W.current_strategy    = W.root_strategy;
-      W.next_unassigned_var = W.root_next_var;
-
-      // current() replays the choice of an ancestor; next() moves on to the other child.
-      for(int i = 0; i < W.depth - 1; ++i) {
-        if(W.store.embed(W.decisions[i].var, W.decisions[i].current())) {
-          W.wl.activate(W.decisions[i].var);
-        }
-      }
+      cpu::restore_node(W, W.depth - 1);
+      // Move on to the other child.
       auto& b = W.decisions[W.depth - 1];
       if(W.store.embed(b.var, b.next())) {
         W.wl.activate(b.var);
