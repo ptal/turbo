@@ -30,23 +30,28 @@ enum class InputFormat {
   TCN
 };
 
-/** The abstract universe of the variables during the solving (see `select_universe`), from the lightest to the heaviest. */
+/** The abstract universe of the variables during the solving (see `select_universe`).
+ * With a bounded arithmetic (`B*`), there is no infinity and no overflow check.
+ * With an infinity arithmetic (`INF*`), an overflow is saturated to an infinite bound.
+ * With `float`, the bounds are integers below 2^24, which are represented exactly. */
 enum class UniverseKind {
-  /** 32-bit intervals with bounded arithmetic: no infinity and no overflow check. */
-  B32,
-  /** 32-bit intervals with infinity arithmetic: an overflow is saturated to an infinite bound. */
-  INF32,
-  /** 64-bit intervals with infinity arithmetic: always used during preprocessing. */
+  B16,
+  B32, INF32,
+  /** Always used during preprocessing. */
   INF64,
-  /** Select the lightest universe that is sound for the instance. */
+  BFLOAT, INFFLOAT,
+  /** Select the first universe that is sound for the instance among `BFLOAT`, `B32`, `INFFLOAT`, `INF32` and `INF64`. */
   AUTO
 };
 
 CUDA inline const char* name_of_universe(UniverseKind universe) {
   switch(universe) {
+    case UniverseKind::B16: return "b16";
     case UniverseKind::B32: return "b32";
     case UniverseKind::INF32: return "inf32";
     case UniverseKind::INF64: return "inf64";
+    case UniverseKind::BFLOAT: return "bfloat";
+    case UniverseKind::INFFLOAT: return "inffloat";
     case UniverseKind::AUTO: return "auto";
     default: assert(0); return "Unknown";
   }
