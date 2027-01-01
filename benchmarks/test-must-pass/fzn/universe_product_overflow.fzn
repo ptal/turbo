@@ -1,0 +1,8 @@
+% The domains are representable in 32 bits, but the product `y * z` can be 2500000000.
+% universe: pir_itv32_z
+var 40000..50000: y :: output_var;
+var 40000..50000: z :: output_var;
+var 0..2100000000: x :: output_var;
+constraint int_times(y, z, x);
+constraint int_lin_le([-1, -1], [y, z], -90001);
+solve minimize x;

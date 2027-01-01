@@ -18,12 +18,12 @@ Turbo passes an instance marked **Known failure** only once the bug is fixed.
 | `mul_divisors.tcn` | x0 * x1 = 6, minimizing x0 over negative divisors. | -6 |
 | `tdiv_pos.tcn` | truncated division by a positive divisor. | -3 |
 | `fdiv_pos.tcn` | floor division by a positive divisor (bounded quotient). | -4 |
-| `fdiv_unbounded_pos.tcn` | floor division by a positive divisor with an unbounded quotient. **Known failure:** the floor division propagator does nothing when a bound is infinite, so the quotient is never fixed and turbo answers UNKNOWN. | -4 |
+| `fdiv_unbounded_pos.tcn` | floor division by a positive divisor with an unbounded quotient. | -4 |
 | `cdiv_pos.tcn` | ceil division by a positive divisor. | -3 |
 | `ediv_pos.tcn` | Euclidean division by a positive divisor. | -4 |
 | `tdiv_neg.tcn` | truncated division by a negative divisor. | -3 |
 | `fdiv_neg.tcn` | floor division by a negative divisor (bounded quotient). | -3 |
-| `fdiv_unbounded_neg.tcn` | floor division by a negative divisor with an unbounded quotient. **Known failure:** the floor division propagator does nothing when a bound is infinite, so the quotient is never fixed and turbo answers UNKNOWN. | -3 |
+| `fdiv_unbounded_neg.tcn` | floor division by a negative divisor with an unbounded quotient. | -3 |
 | `cdiv_neg.tcn` | ceil division by a negative divisor. | -4 |
 | `ediv_neg.tcn` | Euclidean division by a negative divisor. | -4 |
 | `tmod_pos.tcn` | truncated modulus by a positive divisor (sign of the dividend). **Known failure:** PIR has no modulus, so turbo cannot load the network. | -2 |
@@ -66,3 +66,4 @@ Turbo passes an instance marked **Known failure** only once the bug is fixed.
 | `dump_sudoku_opt2.tcn` | a network dumped by turbo (`-dump_preprocessed_tcn`) from `test-must-pass/fzn/sudoku_opt2.fzn (with a search strategy)`. | -2 |
 | `dump_sudoku_opt2_max.tcn` | a network dumped by turbo (`-dump_preprocessed_tcn`) from `test-must-pass/fzn/sudoku_opt2_max.fzn (a maximization)`. | -2 |
 | `dump_logic_xor.tcn` | a network dumped by turbo (`-dump_preprocessed_tcn`) from `test-must-pass/xcsp3/logic_xor.xml (a maximization)`. | -7 |
+| `domain_beyond64.tcn` | a domain `-10^30..10^30`: its bounds are not representable in 64 bits, hence infinite. | 6000000000 |

@@ -9,7 +9,7 @@
 #include <algorithm>
 
 void usage_and_exit(const std::string& program_name) {
-  std::cout << "usage: " << program_name << " [-t 2000] [-a] [-n 10] [-i] [-f] [-s] [-v] [-p <i>] [-arch <barebones|cpu3>] [-p 48] [-or 48] [-sub 12] [-stack 100] [-fp <ac1|wac1>] [-wac1_threshold 0] [-dump_preprocessed_tcn path.tcn] [-eps_var_order <input_order|first_fail|anti_first_fail|smallest|largest>] [-eps_value_order <min|max|split|reverse_split>] [-seed 0] [-network_analysis] [-cutnodes 0] [-maxdepth 10000] [-disable_simplify] [-globalmem] [-version 1.0.0] [xcsp3instance.xml | fzninstance.fzn | instance.tcn]" << std::endl;
+  std::cout << "usage: " << program_name << " [-t 2000] [-a] [-n 10] [-i] [-f] [-s] [-v] [-p <i>] [-arch <barebones|cpu3>] [-p 48] [-or 48] [-sub 12] [-stack 100] [-fp <ac1|wac1>] [-wac1_threshold 0] [-dump_preprocessed_tcn path.tcn] [-eps_var_order <input_order|first_fail|anti_first_fail|smallest|largest>] [-eps_value_order <min|max|split|reverse_split>] [-seed 0] [-network_analysis] [-cutnodes 0] [-maxdepth 10000] [-disable_simplify] [-globalmem] [-universe <auto|b32|inf32|inf64>] [-version 1.0.0] [xcsp3instance.xml | fzninstance.fzn | instance.tcn]" << std::endl;
   std::cout << "\t-t 2000: Run the solver with a timeout of 2000 milliseconds." << std::endl;
   std::cout << "\t-timeout 2000: Same as -t, but if both -t and -timeout are specified, -timeout overrides -t." << std::endl;
   std::cout << "\t-a: Instructs the solver to report all solutions in the case of satisfaction problems, or print intermediate solutions of increasing quality in the case of optimisation problems." << std::endl;
@@ -41,6 +41,10 @@ void usage_and_exit(const std::string& program_name) {
   std::cout << "Benchmarking options (should normally not be used):" << std::endl;
   std::cout << "\t-disable_simplify: Disable the simplification step." << std::endl;
   std::cout << "\t-globalmem: Store all data abstract elements in the global memory and do not try to optimise using shared memory." << std::endl;
+  std::cout << "\t-universe <auto|b32|inf32|inf64>: Choose the abstract universe used during the solving (default: auto, the lightest universe that is sound for the instance). It is an error to choose a universe lighter than the one selected by auto. The preprocessing always uses inf64." << std::endl;
+  std::cout << "\t\t b32: 32-bit intervals with bounded arithmetic (no infinity, no overflow check)." << std::endl;
+  std::cout << "\t\t inf32: 32-bit intervals with infinity arithmetic (overflows are saturated)." << std::endl;
+  std::cout << "\t\t inf64: 64-bit intervals with infinity arithmetic." << std::endl;
   exit(EXIT_FAILURE);
 }
 
@@ -192,6 +196,17 @@ Configuration<battery::standard_allocator> parse_args(int argc, char** argv) {
     }
   }
   input.read_size_t("-wac1_threshold", config.wac1_threshold);
+  std::string universe;
+  if(input.read_string("-universe", universe)) {
+    if(universe == "auto") { config.universe = UniverseKind::AUTO; }
+    else if(universe == "b32") { config.universe = UniverseKind::B32; }
+    else if(universe == "inf32") { config.universe = UniverseKind::INF32; }
+    else if(universe == "inf64") { config.universe = UniverseKind::INF64; }
+    else {
+      std::cerr << "Unknown universe -universe " << universe << " (expected auto, b32, inf32 or inf64)." << std::endl;
+      exit(EXIT_FAILURE);
+    }
+  }
   std::string dump_preprocessed_tcn;
   if(input.read_string("-dump_preprocessed_tcn", dump_preprocessed_tcn)) {
     config.dump_preprocessed_tcn = battery::string<battery::standard_allocator>(dump_preprocessed_tcn.data());

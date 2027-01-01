@@ -1,0 +1,8 @@
+% The width of the domains is 2^31: it is not representable in 32 bits, but it is computed in 64 bits when branching.
+% universe: pir_itv32_bounded_z
+var -1073741824..1073741824: x :: output_var;
+var -1073741824..1073741824: y :: output_var;
+var -1073741824..1073741824: m :: output_var;
+constraint int_max(x, y, m);
+constraint int_le(-1073741000, y);
+solve :: int_search([x, y], anti_first_fail, indomain_split, complete) minimize m;

@@ -10,6 +10,8 @@
 #include <csignal>
 #include <random>
 #include <fstream>
+#include <string>
+#include <type_traits>
 
 #include "config.hpp"
 #include "statistics.hpp"
@@ -39,20 +41,99 @@
 
 using namespace lala;
 
-#ifndef TURBO_ITV_BITS
-  #define TURBO_ITV_BITS 32
-#endif
+/** Selection of the abstract universe.
+ *
+ * The preprocessing is always performed over 64-bit intervals with infinity arithmetic (`Itv64Inf`).
+ * Once the root node is preprocessed, we select the lightest universe that is sound for solving the instance.
+ *
+ * It is enough to look at the root node.
+ * The domains only shrink during the search, and a propagator returns immediately when one of its domains is empty.
+ * Therefore, a propagator only computes on bounds that are inside the domains of the root node, and all its intermediate results are bounded by these domains.
+ */
 
-#if (TURBO_ITV_BITS == 64)
-  using bound_value_type = long long int;
-#elif (TURBO_ITV_BITS == 16)
-  using bound_value_type = short int;
-#elif (TURBO_ITV_BITS == 32)
-  using bound_value_type = int;
-#else
-  #error "Invalid value for TURBO_ITV_BITS: must be 16, 32 or 64."
-#endif
-using Itv = ZInterval<bound_value_type, battery::local_memory>;
+using Itv32Bounded = lala::ZInterval<int, lala::BoundedArithmetic<int>>;
+using Itv32Inf = lala::ZInterval<int, lala::InfinityArithmetic<int>>;
+using Itv64Inf = lala::ZInterval<long long int, lala::InfinityArithmetic<long long int>>;
+
+template <class Itv>
+constexpr const char* name_of_abstract_domain() {
+  if constexpr(std::is_same_v<Itv, Itv32Bounded>) { return "pir_itv32_bounded_z"; }
+  else if constexpr(std::is_same_v<Itv, Itv32Inf>) { return "pir_itv32_z"; }
+  else {
+    static_assert(std::is_same_v<Itv, Itv64Inf>, "Unknown abstract domain.");
+    return "pir_itv64_z";
+  }
+}
+
+struct UniverseSelection {
+  /** The lightest universe that is sound, and that does not lose any solution. */
+  UniverseKind kind;
+  /** Why the lighter universes are rejected (empty if there is none). */
+  std::string reason;
+};
+
+/** Select the lightest universe for solving the constraints `iprop` on the variables of `store`, where `VT` is the type of the bounds of the lighter universes (`int` in Turbo, smaller types are useful for testing):
+ *   - `B32` (`BoundedArithmetic<VT>`): the domains are finite, and no computation can overflow `VT`.
+ *   - `INF32` (`InfinityArithmetic<VT>`): the domains are finite and representable in `VT`, but a computation can overflow.
+ *     The overflows are saturated. No pruning is lost, because a value that is not representable is outside of all the domains.
+ *   - `INF64`: the other cases.
+ *     In particular, a variable with an infinite bound can be fixed to a value that is not representable in `VT`.
+ */
+template <class VT, class Store, class IProp>
+UniverseSelection select_universe(const Store& store, const IProp& iprop) {
+  static_assert(sizeof(VT) <= sizeof(int), "The products of two bounds must be representable in 64 bits.");
+  using lala::PIROp;
+  using wide = long long int;
+  /** The minimal and maximal values of `VT` represent the infinities.
+   * We further keep one value free on each side, so a saturated bound (`largest()` or `smallest()`) is never in a domain. */
+  constexpr wide limit = static_cast<wide>(battery::limits<VT>::inf()) - 2;
+  auto magnitude = [&](int x) {
+    return std::max(std::abs(static_cast<wide>(store[x].lb().load())), std::abs(static_cast<wide>(store[x].ub().load())));
+  };
+  auto domain = [&](int x) {
+    return "[" + std::to_string(store[x].lb().load()) + ", " + std::to_string(store[x].ub().load()) + "]";
+  };
+
+  for(int i = 0; i < store.vars(); ++i) {
+    if(store[i].lb().is_top() || store[i].ub().is_top()) {
+      return {UniverseKind::INF64, "the variable " + std::to_string(i) + " has an infinite bound"};
+    }
+    // The increment is for the strict inequalities and the branching decisions.
+    if(magnitude(i) + 1 > limit) {
+      return {UniverseKind::INF64, "the domain " + domain(i) + " of the variable " + std::to_string(i) + " is too large"};
+    }
+  }
+
+  /** From here, all the magnitudes are below 2^31, so nothing overflows in `wide`.
+   * The width of a domain might not be representable in `VT`, but it is computed in 64 bits when branching (`ZInterval::count`). */
+  for(int i = 0; i < iprop.num_deductions(); ++i) {
+    auto bytecode = iprop.load_deduce(i);
+    wide x = magnitude(bytecode.x);
+    wide y = magnitude(bytecode.y);
+    wide z = magnitude(bytecode.z);
+    /** The largest intermediate result, in absolute value, of `tell` and `ask` on `x = y <op> z`. */
+    wide largest;
+    switch(bytecode.op) {
+      case PIROp::ZADD: largest = std::max({y + z, x + z, x + y}); break;
+      case PIROp::ZMUL: largest = y * z; break;
+      case PIROp::ZTDIV:
+      case PIROp::ZFDIV:
+      case PIROp::ZCDIV:
+      case PIROp::ZEDIV: largest = std::max((x + 1) * z + 1, y + 1); break;
+      // These operators only compute the predecessor or successor of a bound.
+      case PIROp::ZMIN:
+      case PIROp::ZMAX:
+      case PIROp::ZEQ:
+      case PIROp::ZLEQ: largest = 0; break;
+      default: largest = limit + 1; break;
+    }
+    if(largest > limit) {
+      return {UniverseKind::INF32, std::string("the constraint x = y ") + lala::string_of_sig(symbol_of(bytecode.op))
+        + " z can overflow, with x in " + domain(bytecode.x) + ", y in " + domain(bytecode.y) + " and z in " + domain(bytecode.z)};
+    }
+  }
+  return {UniverseKind::B32, ""};
+}
 
 static std::atomic<bool> got_signal;
 static void (*prev_sigint)(int);
@@ -197,7 +278,15 @@ struct AbstractDomains {
     iprop = deps.template clone<IProp>(other.iprop);
     // `best` is not shared with the other abstract elements: it is a store of its own, holding the
     // best solution found so far.
-    best = battery::allocate_shared<LIStore, BasicAllocator>(basic_allocator, *other.best, basic_allocator);
+    if constexpr(std::is_same_v<universe_type, typename U2::basic_type>) {
+      best = battery::allocate_shared<LIStore, BasicAllocator>(basic_allocator, *other.best, basic_allocator);
+    }
+    else {
+      // The universe changes between the preprocessing and the solving, when there is no solution yet.
+      // All the variables of `other.best` are at top, which cannot be converted to a bounded universe.
+      assert(other.best->is_top());
+      best = battery::allocate_shared<LIStore, BasicAllocator>(basic_allocator, other.best->vars(), basic_allocator);
+    }
   }
 
   template <class U2, class BasicAlloc2, class PropAllocator2, class StoreAllocator2>
@@ -557,12 +646,6 @@ public:
     }
   }
 
-  const char* name_of_abstract_domain() const {
-    #define STR_(x) #x
-    #define STR(x) STR_(x)
-    return "pir_itv" STR(TURBO_ITV_BITS) "_z";
-  }
-
   const char* name_of_entailed_removal() const {
     #ifdef TURBO_NO_ENTAILED_PROP_REMOVAL
       return "deactivated";
@@ -578,7 +661,7 @@ public:
     if(!config.disable_network_analysis) {
         analyze_cn(arena);
     }
-    stats.print_stat("abstract_domain", name_of_abstract_domain());
+    stats.print_stat("preprocessing_abstract_domain", name_of_abstract_domain<universe_type>());
     stats.print_stat("entailed_prop_removal", name_of_entailed_removal());
     auto max_var = find_maximize_var(arena);
     if(max_var.has_value()) {

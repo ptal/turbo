@@ -1,0 +1,6 @@
+% The bounds of `x` are not representable in 64 bits, but it has a small domain after the preprocessing.
+% universe: pir_itv32_bounded_z
+var -1000000000000000000000000000000..1000000000000000000000000000000: x :: output_var;
+var 1..10: y :: output_var;
+constraint int_lin_eq([1, 1], [x, y], 600);
+solve maximize x;

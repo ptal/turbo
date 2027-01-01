@@ -1,0 +1,8 @@
+% The coefficients, the domain of `x` and the optimum are not representable in 32 bits.
+% universe: pir_itv64_z
+var 0..3: a :: output_var;
+var 0..3: b :: output_var;
+var 0..100000000000: x :: output_var;
+constraint int_lin_eq([3000000000, 5000000000, -1], [a, b, x], 0);
+constraint int_le(7000000000, x);
+solve minimize x;
