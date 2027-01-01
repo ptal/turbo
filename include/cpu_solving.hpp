@@ -768,11 +768,10 @@ void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
     cp.print_mzn_statistics();
     return;
   }
-  switch(select_universe<int>(*cp.store, *cp.iprop).kind) {
-    case UniverseKind::B32: { CP<Itv32Bounded> light(cp); cpu3::solve(light, start); break; }
-    case UniverseKind::INF32: { CP<Itv32Inf> light(cp); cpu3::solve(light, start); break; }
-    default: cpu3::solve(cp, start); break;
-  }
+  dispatch_universe(select_universe(*cp.store, *cp.iprop).kind, [&]<class Itv>() {
+    if constexpr(std::is_same_v<Itv, Itv64Inf>) { cpu3::solve(cp, start); }
+    else { CP<Itv> light(cp); cpu3::solve(light, start); }
+  });
 }
 
 #endif
