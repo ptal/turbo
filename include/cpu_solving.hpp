@@ -1,6 +1,6 @@
 // Copyright 2026 Ching-Yao Tang
 //
-// Sequential CPU solver, selected with -arch cpu3.
+// Sequential CPU solver, selected with -arch cpu.
 //
 // The depth-first search and the branch-and-bound loop are written directly against VStore and
 // PIR: this file owns the decision stack, the node counting and the backtracking, and drives the
@@ -23,7 +23,7 @@
 #include "light_branch.hpp"
 #include "search_strategy.hpp"
 
-namespace cpu3 {
+namespace cpu {
 
 template <class Itv> using IStore     = typename CP<Itv>::IStore;
 template <class Itv> using IProp      = typename CP<Itv>::IProp;
@@ -457,7 +457,7 @@ inline void push_decision(Worker<Itv>& W, int x, ValueOrder vo) {
     }
     default:
       // MEDIAN does not apply to the interval domain. Unreachable today -- it only arrives
-      // through an EPS-generated strategy, and cpu3 always skips the EPS strategy (see
+      // through an EPS-generated strategy, and cpu always skips the EPS strategy (see
       // SharedProblem::first_strategy) -- but assert(false) alone compiles to nothing under
       // NDEBUG, which is how release builds run. Without a guard that still fires there,
       // execution would fall through leaving b.children[] holding whatever this decisions[]
@@ -751,12 +751,12 @@ void solve(CP<Itv>& cp, const std::chrono::steady_clock::time_point& start) {
   cp.print_mzn_statistics();
 }
 
-} // namespace cpu3
+} // namespace cpu
 
-void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
-  std::cout << "% Solver: cpu_solve3 \n" << std::endl;
+void cpu_solve(const Configuration<battery::standard_allocator>& config) {
+  std::cout << "% Solver: cpu_solve \n" << std::endl;
   if(config.universe != UniverseKind::AUTO) {
-    printf("%% WARNING: -arch cpu3 ignores -universe (it always uses the lightest sound universe).\n");
+    printf("%% WARNING: -arch cpu ignores -universe (it always uses the lightest sound universe).\n");
   }
   auto start = std::chrono::steady_clock::now();
 
@@ -768,10 +768,10 @@ void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
     cp.print_mzn_statistics();
     return;
   }
-  switch(select_universe<int>(*cp.store, *cp.iprop).kind) {
-    case UniverseKind::B32: { CP<Itv32Bounded> light(cp); cpu3::solve(light, start); break; }
-    case UniverseKind::INF32: { CP<Itv32Inf> light(cp); cpu3::solve(light, start); break; }
-    default: cpu3::solve(cp, start); break;
+  switch(select_universe(*cp.store, *cp.iprop).kind) {
+    case UniverseKind::B32: { CP<Itv32Bounded> light(cp); cpu::solve(light, start); break; }
+    case UniverseKind::INF32: { CP<Itv32Inf> light(cp); cpu::solve(light, start); break; }
+    default: cpu::solve(cp, start); break;
   }
 }
 

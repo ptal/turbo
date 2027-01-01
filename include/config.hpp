@@ -17,7 +17,7 @@
 
 enum class Arch {
   BAREBONES,
-  CPU3
+  CPU
 };
 
 enum class FixpointKind {
@@ -110,7 +110,7 @@ struct Configuration {
       #ifdef __CUDACC__
         Arch::BAREBONES
       #else
-        Arch::CPU3
+        Arch::CPU
       #endif
     ),
     fixpoint(
@@ -253,8 +253,8 @@ struct Configuration {
     switch(arch) {
       case Arch::BAREBONES:
         return "barebones";
-      case Arch::CPU3:
-        return "cpu3";
+      case Arch::CPU:
+        return "CPU";
       default:
         assert(0);
         return "Unknown";
