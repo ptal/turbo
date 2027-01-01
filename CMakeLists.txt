@@ -108,14 +108,11 @@ endif()
 
 target_link_libraries(turbo PRIVATE lala_parsing lala_pc Threads::Threads)
 target_link_options(turbo PRIVATE
-    # A sanitizer must reach the LINKER too; AppleClang is a separate CXX_COMPILER_ID from Clang.
     $<$<AND:$<BOOL:${WITH_ASAN}>,$<CXX_COMPILER_ID:GNU>>:-fsanitize=address;-static-libasan>
     $<$<AND:$<BOOL:${WITH_ASAN}>,$<CXX_COMPILER_ID:Clang>>:-fsanitize=address>
-    $<$<AND:$<BOOL:${WITH_ASAN}>,$<CXX_COMPILER_ID:AppleClang>>:-fsanitize=address>
     $<$<AND:$<BOOL:${WITH_ASAN}>,$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/INCREMENTAL:NO>
     $<$<AND:$<BOOL:${WITH_TSAN}>,$<CXX_COMPILER_ID:GNU>>:-fsanitize=thread>
     $<$<AND:$<BOOL:${WITH_TSAN}>,$<CXX_COMPILER_ID:Clang>>:-fsanitize=thread>
-    $<$<AND:$<BOOL:${WITH_TSAN}>,$<CXX_COMPILER_ID:AppleClang>>:-fsanitize=thread>
     $<$<CXX_COMPILER_ID:MSVC>:/NODEFAULTLIB:LIBCMT /STACK:8388608>
     # Link an optional initialization library ${TURBO_INITLIB}
     $<$<AND:$<BOOL:${TURBO_INITLIB}>,$<CXX_COMPILER_ID:GNU>>:SHELL:--whole-archive -l${TURBO_INITLIB} --no-whole-archive>
