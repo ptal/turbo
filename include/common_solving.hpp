@@ -44,49 +44,62 @@ using namespace lala;
 /** Selection of the abstract universe.
  *
  * The preprocessing is always performed over 64-bit intervals with infinity arithmetic (`Itv64Inf`).
- * Once the root node is preprocessed, we select the lightest universe that is sound for solving the instance.
+ * Once the root node is preprocessed, we select a universe that is sound for solving the instance (see `select_universe`).
  *
  * It is enough to look at the root node.
  * The domains only shrink during the search, and a propagator returns immediately when one of its domains is empty.
  * Therefore, a propagator only computes on bounds that are inside the domains of the root node, and all its intermediate results are bounded by these domains.
  */
 
+using Itv16Bounded = lala::ZInterval<short, lala::BoundedArithmetic<short>>;
 using Itv32Bounded = lala::ZInterval<int, lala::BoundedArithmetic<int>>;
 using Itv32Inf = lala::ZInterval<int, lala::InfinityArithmetic<int>>;
 using Itv64Inf = lala::ZInterval<long long int, lala::InfinityArithmetic<long long int>>;
+using ItvFloatBounded = lala::ZInterval<float, lala::BoundedArithmetic<float>>;
+using ItvFloatInf = lala::ZInterval<float, lala::InfinityArithmetic<float>>;
+
+/** Call `f.template operator()<Itv>()` where `Itv` is the type of the intervals of the universe `kind`. */
+template <class F>
+auto dispatch_universe(UniverseKind kind, F&& f) {
+  switch(kind) {
+    case UniverseKind::B16: return f.template operator()<Itv16Bounded>();
+    case UniverseKind::B32: return f.template operator()<Itv32Bounded>();
+    case UniverseKind::INF32: return f.template operator()<Itv32Inf>();
+    case UniverseKind::BFLOAT: return f.template operator()<ItvFloatBounded>();
+    case UniverseKind::INFFLOAT: return f.template operator()<ItvFloatInf>();
+    default: assert(kind == UniverseKind::INF64); return f.template operator()<Itv64Inf>();
+  }
+}
 
 template <class Itv>
 constexpr const char* name_of_abstract_domain() {
-  if constexpr(std::is_same_v<Itv, Itv32Bounded>) { return "pir_itv32_bounded_z"; }
+  if constexpr(std::is_same_v<Itv, Itv16Bounded>) { return "pir_itv16_bounded_z"; }
+  else if constexpr(std::is_same_v<Itv, Itv32Bounded>) { return "pir_itv32_bounded_z"; }
   else if constexpr(std::is_same_v<Itv, Itv32Inf>) { return "pir_itv32_z"; }
+  else if constexpr(std::is_same_v<Itv, ItvFloatBounded>) { return "pir_itv_float_bounded_z"; }
+  else if constexpr(std::is_same_v<Itv, ItvFloatInf>) { return "pir_itv_float_z"; }
   else {
     static_assert(std::is_same_v<Itv, Itv64Inf>, "Unknown abstract domain.");
     return "pir_itv64_z";
   }
 }
 
-struct UniverseSelection {
-  /** The lightest universe that is sound, and that does not lose any solution. */
-  UniverseKind kind;
-  /** Why the lighter universes are rejected (empty if there is none). */
-  std::string reason;
-};
-
-/** Select the lightest universe for solving the constraints `iprop` on the variables of `store`, where `VT` is the type of the bounds of the lighter universes (`int` in Turbo, smaller types are useful for testing):
- *   - `B32` (`BoundedArithmetic<VT>`): the domains are finite, and no computation can overflow `VT`.
- *   - `INF32` (`InfinityArithmetic<VT>`): the domains are finite and representable in `VT`, but a computation can overflow.
- *     The overflows are saturated. No pruning is lost, because a value that is not representable is outside of all the domains.
- *   - `INF64`: the other cases.
- *     In particular, a variable with an infinite bound can be fixed to a value that is not representable in `VT`.
- */
-template <class VT, class Store, class IProp>
-UniverseSelection select_universe(const Store& store, const IProp& iprop) {
-  static_assert(sizeof(VT) <= sizeof(int), "The products of two bounds must be representable in 64 bits.");
+/** Check that the constraints `iprop` on the variables of `store` can be solved over the universe `Itv` without losing any solution.
+ *   - `Itv64Inf` is always sound.
+ *   - Otherwise, the domains must be finite and representable in `Itv`.
+ *     In particular, a variable with an infinite bound can be fixed to a value that is not representable.
+ *   - With a bounded arithmetic, moreover, no computation can overflow.
+ *     With an infinity arithmetic, the overflows are saturated.
+ *     No pruning is lost, because a value that is not representable is outside of all the domains.
+ * \return An empty string if `Itv` is sound, otherwise the reason why it is not. */
+template <class Itv, class Store, class IProp>
+std::string why_unsound(const Store& store, const IProp& iprop) {
+  if constexpr(std::is_same_v<Itv, Itv64Inf>) { return ""; }
   using lala::PIROp;
+  using Arith = typename Itv::arithmetic_type;
   using wide = long long int;
-  /** The minimal and maximal values of `VT` represent the infinities.
-   * We further keep one value free on each side, so a saturated bound (`largest()` or `smallest()`) is never in a domain. */
-  constexpr wide limit = static_cast<wide>(battery::limits<VT>::inf()) - 2;
+  /** We keep one value free on each side, so a saturated bound (`largest()` or `smallest()`) is never in a domain. */
+  constexpr wide limit = static_cast<wide>(Arith::largest()) - 1;
   auto magnitude = [&](int x) {
     return std::max(std::abs(static_cast<wide>(store[x].lb().load())), std::abs(static_cast<wide>(store[x].ub().load())));
   };
@@ -96,43 +109,70 @@ UniverseSelection select_universe(const Store& store, const IProp& iprop) {
 
   for(int i = 0; i < store.vars(); ++i) {
     if(store[i].lb().is_top() || store[i].ub().is_top()) {
-      return {UniverseKind::INF64, "the variable " + std::to_string(i) + " has an infinite bound"};
+      return "the variable " + std::to_string(i) + " has an infinite bound";
     }
     // The increment is for the strict inequalities and the branching decisions.
-    if(magnitude(i) + 1 > limit) {
-      return {UniverseKind::INF64, "the domain " + domain(i) + " of the variable " + std::to_string(i) + " is too large"};
+    if(magnitude(i) >= limit) {
+      return "the domain " + domain(i) + " of the variable " + std::to_string(i) + " is too large";
     }
   }
 
-  /** From here, all the magnitudes are below 2^31, so nothing overflows in `wide`.
-   * The width of a domain might not be representable in `VT`, but it is computed in 64 bits when branching (`ZInterval::count`). */
-  for(int i = 0; i < iprop.num_deductions(); ++i) {
-    auto bytecode = iprop.load_deduce(i);
-    wide x = magnitude(bytecode.x);
-    wide y = magnitude(bytecode.y);
-    wide z = magnitude(bytecode.z);
-    /** The largest intermediate result, in absolute value, of `tell` and `ask` on `x = y <op> z`. */
-    wide largest;
-    switch(bytecode.op) {
-      case PIROp::ZADD: largest = std::max({y + z, x + z, x + y}); break;
-      case PIROp::ZMUL: largest = y * z; break;
-      case PIROp::ZTDIV:
-      case PIROp::ZFDIV:
-      case PIROp::ZCDIV:
-      case PIROp::ZEDIV: largest = std::max((x + 1) * z + 1, y + 1); break;
-      // These operators only compute the predecessor or successor of a bound.
-      case PIROp::ZMIN:
-      case PIROp::ZMAX:
-      case PIROp::ZEQ:
-      case PIROp::ZLEQ: largest = 0; break;
-      default: largest = limit + 1; break;
-    }
-    if(largest > limit) {
-      return {UniverseKind::INF32, std::string("the constraint x = y ") + lala::string_of_sig(symbol_of(bytecode.op))
-        + " z can overflow, with x in " + domain(bytecode.x) + ", y in " + domain(bytecode.y) + " and z in " + domain(bytecode.z)};
+  if constexpr(Itv::is_bounded) {
+    /** From here, all the magnitudes are below 2^31, so nothing overflows in `wide`.
+     * The width of a domain might not be representable in `Itv`, but it is computed in 64 bits when branching (`ZInterval::count`). */
+    static_assert(sizeof(typename Itv::value_type) <= sizeof(int), "The products of two bounds must be representable in 64 bits.");
+    for(int i = 0; i < iprop.num_deductions(); ++i) {
+      auto bytecode = iprop.load_deduce(i);
+      wide x = magnitude(bytecode.x);
+      wide y = magnitude(bytecode.y);
+      wide z = magnitude(bytecode.z);
+      /** The largest intermediate result, in absolute value, of `tell` and `ask` on `x = y <op> z`. */
+      wide largest;
+      switch(bytecode.op) {
+        case PIROp::ZADD: largest = std::max({y + z, x + z, x + y}); break;
+        case PIROp::ZMUL: largest = y * z; break;
+        case PIROp::ZTDIV:
+        case PIROp::ZFDIV:
+        case PIROp::ZCDIV:
+        case PIROp::ZEDIV: largest = std::max((x + 1) * z + 1, y + 1); break;
+        // These operators only compute the predecessor or successor of a bound.
+        case PIROp::ZMIN:
+        case PIROp::ZMAX:
+        case PIROp::ZEQ:
+        case PIROp::ZLEQ: largest = 0; break;
+        default: largest = limit + 1; break;
+      }
+      if(largest > limit) {
+        return std::string("the constraint x = y ") + lala::string_of_sig(symbol_of(bytecode.op))
+          + " z can overflow, with x in " + domain(bytecode.x) + ", y in " + domain(bytecode.y) + " and z in " + domain(bytecode.z);
+      }
     }
   }
-  return {UniverseKind::B32, ""};
+  return "";
+}
+
+struct UniverseSelection {
+  /** The first universe that is sound, in the order of `select_universe`. */
+  UniverseKind kind;
+  /** Why the previous universe in this order is rejected (empty if there is none). */
+  std::string reason;
+};
+
+/** Select the first sound universe for solving the constraints `iprop` on the variables of `store`.
+ * The order is `BFLOAT`, `B32`, `INFFLOAT`, `INF32` and `INF64`.
+ * The 16-bit universe `B16` is only selected explicitly, by the option `-universe`. */
+template <class Store, class IProp>
+UniverseSelection select_universe(const Store& store, const IProp& iprop) {
+  UniverseSelection selection{UniverseKind::INF64, ""};
+  for(UniverseKind kind : {UniverseKind::BFLOAT, UniverseKind::B32, UniverseKind::INFFLOAT, UniverseKind::INF32, UniverseKind::INF64}) {
+    std::string reason = dispatch_universe(kind, [&]<class Itv>() { return why_unsound<Itv>(store, iprop); });
+    if(reason.empty()) {
+      selection.kind = kind;
+      break;
+    }
+    selection.reason = reason;
+  }
+  return selection;
 }
 
 static std::atomic<bool> got_signal;

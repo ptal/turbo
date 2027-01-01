@@ -19,8 +19,8 @@ int main(int argc, char** argv) {
       case Arch::BAREBONES:
         barebones::barebones_dive_and_solve(config);
         break;
-      case Arch::CPU3:
-        cpu_solve3(config);
+      case Arch::CPU:
+        cpu_solve(config);
         break;
     }
   }

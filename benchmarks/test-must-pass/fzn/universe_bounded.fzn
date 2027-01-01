@@ -1,5 +1,5 @@
-% No computation can overflow 32 bits.
-% universe: pir_itv32_bounded_z
+% No computation can overflow the integers represented by `float` (below 2^24).
+% universe: pir_itv_float_bounded_z
 var 1..20: y :: output_var;
 var 1..20: z :: output_var;
 var 0..400: x :: output_var;

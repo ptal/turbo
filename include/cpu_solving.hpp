@@ -1,6 +1,6 @@
 // Copyright 2026 Ching-Yao Tang
 //
-// Multi-threaded CPU solver, selected with -arch cpu3.
+// Multi-threaded CPU solver, selected with -arch cpu.
 //
 // Decomposition. The search tree is cut into 2^d subproblems (-sub d, or derived from -p).
 // Subproblem k is reached by diving d decisions down from the root, reading the bits of k as
@@ -44,7 +44,7 @@
 #include "light_branch.hpp"
 #include "search_strategy.hpp"
 
-namespace cpu3 {
+namespace cpu {
 
 template <class Itv> using IStore     = typename CP<Itv>::IStore;
 template <class Itv> using IProp      = typename CP<Itv>::IProp;
@@ -974,9 +974,9 @@ inline void solve_subproblem(const SharedProblem<Itv>& P, Worker<Itv>& W, Shared
         W.root_next_var = W.next_unassigned_var;
       }
       int x = -1;  ValueOrder vo;
-      auto r = cpu3::select_branching_var(P, W, x, vo);
-      if(r == cpu3::SelectResult::SPLIT) {
-        cpu3::push_decision(W, G, x, vo);
+      auto r = cpu::select_branching_var(P, W, x, vo);
+      if(r == cpu::SelectResult::SPLIT) {
+        cpu::push_decision(W, G, x, vo);
         auto& b = W.decisions[W.depth - 1];
         if(cp.config.verbose_solving >= 3) {
           std::lock_guard<std::mutex> printing(G.print_lock);
@@ -994,7 +994,7 @@ inline void solve_subproblem(const SharedProblem<Itv>& P, Worker<Itv>& W, Shared
       }
       else {
         is_leaf = true;
-        stop_now |= cpu3::close_leaf(P, W, G, cp, r, start);
+        stop_now |= cpu::close_leaf(P, W, G, cp, r, start);
       }
     }
     if(stop_now) { break; }
@@ -1254,12 +1254,12 @@ void solve(CP<Itv>& cp, const std::chrono::steady_clock::time_point& start) {
   cp.print_mzn_statistics();
 }
 
-} // namespace cpu3
+} // namespace cpu
 
-void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
-  std::cout << "% Solver: cpu_solve3 \n" << std::endl;
+void cpu_solve(const Configuration<battery::standard_allocator>& config) {
+  std::cout << "% Solver: cpu_solve \n" << std::endl;
   if(config.universe != UniverseKind::AUTO) {
-    printf("%% WARNING: -arch cpu3 ignores -universe (it always uses the lightest sound universe).\n");
+    printf("%% WARNING: -arch cpu ignores -universe (it always uses the lightest sound universe).\n");
   }
   auto start = std::chrono::steady_clock::now();
 
@@ -1270,10 +1270,10 @@ void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
     cp.print_mzn_statistics();
     return;
   }
-  switch(select_universe<int>(*cp.store, *cp.iprop).kind) {
-    case UniverseKind::B32: { CP<Itv32Bounded> light(cp); cpu3::solve(light, start); break; }
-    case UniverseKind::INF32: { CP<Itv32Inf> light(cp); cpu3::solve(light, start); break; }
-    default: cpu3::solve(cp, start); break;
+  switch(select_universe(*cp.store, *cp.iprop).kind) {
+    case UniverseKind::B32: { CP<Itv32Bounded> light(cp); cpu::solve(light, start); break; }
+    case UniverseKind::INF32: { CP<Itv32Inf> light(cp); cpu::solve(light, start); break; }
+    default: cpu::solve(cp, start); break;
   }
 }
 

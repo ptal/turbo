@@ -9,7 +9,7 @@
 #include <algorithm>
 
 void usage_and_exit(const std::string& program_name) {
-  std::cout << "usage: " << program_name << " [-t 2000] [-a] [-n 10] [-i] [-f] [-s] [-v] [-p <i>] [-arch <barebones|cpu3>] [-p 48] [-or 48] [-sub 12] [-stack 100] [-fp <ac1|wac1>] [-wac1_threshold 0] [-dump_preprocessed_tcn path.tcn] [-eps_var_order <input_order|first_fail|anti_first_fail|smallest|largest>] [-eps_value_order <min|max|split|reverse_split>] [-seed 0] [-network_analysis] [-cutnodes 0] [-maxdepth 10000] [-disable_simplify] [-globalmem] [-universe <auto|b32|inf32|inf64>] [-version 1.0.0] [xcsp3instance.xml | fzninstance.fzn | instance.tcn]" << std::endl;
+  std::cout << "usage: " << program_name << " [-t 2000] [-a] [-n 10] [-i] [-f] [-s] [-v] [-p <i>] [-arch <barebones|cpu>] [-p 48] [-or 48] [-sub 12] [-stack 100] [-fp <ac1|wac1>] [-wac1_threshold 0] [-dump_preprocessed_tcn path.tcn] [-eps_var_order <input_order|first_fail|anti_first_fail|smallest|largest>] [-eps_value_order <min|max|split|reverse_split>] [-seed 0] [-network_analysis] [-cutnodes 0] [-maxdepth 10000] [-disable_simplify] [-globalmem] [-universe <auto|b32|inf32|inf64>] [-version 1.0.0] [xcsp3instance.xml | fzninstance.fzn | instance.tcn]" << std::endl;
   std::cout << "\t-t 2000: Run the solver with a timeout of 2000 milliseconds." << std::endl;
   std::cout << "\t-timeout 2000: Same as -t, but if both -t and -timeout are specified, -timeout overrides -t." << std::endl;
   std::cout << "\t-a: Instructs the solver to report all solutions in the case of satisfaction problems, or print intermediate solutions of increasing quality in the case of optimisation problems." << std::endl;
@@ -20,7 +20,7 @@ void usage_and_exit(const std::string& program_name) {
   std::cout << "\t-v: Print log messages (verbose solving) to the standard error stream." << std::endl;
   std::cout << "\t-ast: Print the AST of the model (useful to debug)." << std::endl;
   std::cout << "\t-p 48: On CPU, search with 48 threads. On GPU, equivalent to `-or 48`." << std::endl;
-  std::cout << "\t-arch <barebones|cpu3>: Choose the architecture on which the problem will be solved: `cpu3` is the multi-threaded CPU architecture, `barebones` is the GPU architecture and requires a CUDA compiler (default: cpu3 on CPU builds, barebones on GPU builds)." << std::endl;
+  std::cout << "\t-arch <barebones|cpu>: Choose the architecture on which the problem will be solved: `cpu` is the multi-threaded CPU architecture, `barebones` is the GPU architecture and requires a CUDA compiler (default: cpu on CPU builds, barebones on GPU builds)." << std::endl;
   std::cout << "\t-fp <ac1|wac1>: Choose the fixpoint strategy (default: ac1 on CPU, wac1 on GPU):" << std::endl;
   std::cout << "\t\t ac1: All propagators are executed in parallel at each iteration." << std::endl;
   std::cout << "\t\t wac1: Behave as ac1 when the number of active propagators is less than wac1_threshold. Otherwise,  each warp must reach a local fixpoint before executing the next 32 propagators." << std::endl;
@@ -41,10 +41,12 @@ void usage_and_exit(const std::string& program_name) {
   std::cout << "Benchmarking options (should normally not be used):" << std::endl;
   std::cout << "\t-disable_simplify: Disable the simplification step." << std::endl;
   std::cout << "\t-globalmem: Store all data abstract elements in the global memory and do not try to optimise using shared memory." << std::endl;
-  std::cout << "\t-universe <auto|b32|inf32|inf64>: Choose the abstract universe used during the solving (default: auto, the lightest universe that is sound for the instance). It is an error to choose a universe lighter than the one selected by auto. The preprocessing always uses inf64." << std::endl;
-  std::cout << "\t\t b32: 32-bit intervals with bounded arithmetic (no infinity, no overflow check)." << std::endl;
-  std::cout << "\t\t inf32: 32-bit intervals with infinity arithmetic (overflows are saturated)." << std::endl;
-  std::cout << "\t\t inf64: 64-bit intervals with infinity arithmetic." << std::endl;
+  std::cout << "\t-universe <auto|b16|b32|inf32|inf64|bfloat|inffloat>: Choose the abstract universe used during the solving (default: auto, see below). It is an error to choose a universe that is not sound for the instance. The preprocessing always uses inf64." << std::endl;
+  std::cout << "\t\t b16, b32: 16-bit and 32-bit intervals with bounded arithmetic (no infinity, no overflow check)." << std::endl;
+  std::cout << "\t\t inf32, inf64: 32-bit and 64-bit intervals with infinity arithmetic (overflows are saturated)." << std::endl;
+  std::cout << "\t\t bfloat: same as b32, but the integers are represented by floating-point numbers (below 2^24)." << std::endl;
+  std::cout << "\t\t inffloat: same as bfloat, with infinity arithmetic." << std::endl;
+  std::cout << "\t\t auto selects the first sound universe among bfloat, b32, inffloat, inf32 and inf64." << std::endl;
   exit(EXIT_FAILURE);
 }
 
@@ -174,11 +176,11 @@ Configuration<battery::standard_allocator> parse_args(int argc, char** argv) {
     if(architecture == "barebones") {
       config.arch = Arch::BAREBONES;
     }
-    else if(architecture == "cpu3") {
-      config.arch = Arch::CPU3;
+    else if(architecture == "cpu") {
+      config.arch = Arch::CPU;
     }
     else {
-      std::cerr << "Unsupported architecture -arch " << architecture << " (available: `barebones`, `cpu3`)." << std::endl;
+      std::cerr << "Unsupported architecture -arch " << architecture << " (available: `barebones`, `cpu`)." << std::endl;
       exit(EXIT_FAILURE);
     }
   }
@@ -199,11 +201,14 @@ Configuration<battery::standard_allocator> parse_args(int argc, char** argv) {
   std::string universe;
   if(input.read_string("-universe", universe)) {
     if(universe == "auto") { config.universe = UniverseKind::AUTO; }
+    else if(universe == "b16") { config.universe = UniverseKind::B16; }
     else if(universe == "b32") { config.universe = UniverseKind::B32; }
     else if(universe == "inf32") { config.universe = UniverseKind::INF32; }
     else if(universe == "inf64") { config.universe = UniverseKind::INF64; }
+    else if(universe == "bfloat") { config.universe = UniverseKind::BFLOAT; }
+    else if(universe == "inffloat") { config.universe = UniverseKind::INFFLOAT; }
     else {
-      std::cerr << "Unknown universe -universe " << universe << " (expected auto, b32, inf32 or inf64)." << std::endl;
+      std::cerr << "Unknown universe -universe " << universe << " (expected auto, b16, b32, inf32, inf64, bfloat or inffloat)." << std::endl;
       exit(EXIT_FAILURE);
     }
   }
