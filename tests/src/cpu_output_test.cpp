@@ -107,3 +107,44 @@ TEST(CpuOutput, SolutionOvertakenWhileWaitingToPrintIsNotPrinted) {
   slow.join();
   EXPECT_EQ(testing::internal::GetCapturedStdout(), "");
 }
+
+namespace {
+
+/** What the whole solver prints on `model`, when asked for all the solutions. */
+std::string output_of(const std::string& model) {
+  const std::string path = testing::TempDir()
+    + testing::UnitTest::GetInstance()->current_test_info()->name() + ".fzn";
+  std::ofstream(path) << model;
+  Configuration<battery::standard_allocator> config;
+  config.problem_path = path.c_str();
+  config.stop_after_n_solutions = 0;
+  testing::internal::CaptureStdout();
+  cpu_solve(config);
+  const std::string output = testing::internal::GetCapturedStdout();
+  std::remove(path.c_str());
+  return output;
+}
+
+} // namespace
+
+// The search stops at a node where z is still unbounded. All the constraints are entailed there,
+// so the lower bound of obj is reached by a solution and nothing better is left in the node.
+TEST(CpuOutput, OptimumOfAnEntailedUnboundedNodeIsProved) {
+  const std::string output = output_of(
+    "var 0..10: obj :: output_var;\n"
+    "var int: z :: output_var;\n"
+    "constraint int_le(5, z);\n"
+    "solve minimize obj;\n");
+  EXPECT_NE(output.find("obj=0;\nz=5;\n----------\n==========\n"), std::string::npos) << output;
+}
+
+// Without an objective, only one solution of such a node is printed: the others are missing, so
+// the search must not claim to be complete.
+TEST(CpuOutput, EntailedUnboundedNodeIsNotFullyEnumerated) {
+  const std::string output = output_of(
+    "var int: z :: output_var;\n"
+    "constraint int_le(5, z);\n"
+    "solve satisfy;\n");
+  EXPECT_NE(output.find("z=5;\n----------\n"), std::string::npos) << output;
+  EXPECT_EQ(output.find("=========="), std::string::npos) << output;
+}

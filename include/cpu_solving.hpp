@@ -820,11 +820,11 @@ inline bool close_leaf(const SharedProblem<Itv>& P, Worker<Itv>& W, SharedProgre
     // no need to check entailment. The last strategy covers every variable (push_default_strategy).
     return record_solution(P, W, G, cp, start);
   }
-  // The remaining variables are unbounded. This node is not explored further, so neither
-  // optimality nor unsatisfiability can be claimed.
-  W.stats.exhaustive = false;
+  // The remaining variables are unbounded, and this node is not explored further. Unless its best
+  // solution is known, neither optimality nor unsatisfiability can be claimed.
   if(P.obj_vid >= 0 && W.store.project(P.obj_vid).lb().is_top()) {
     // The objective has no finite best value in this node, so there is no solution to report.
+    W.stats.exhaustive = false;
     if(cp.config.verbose_solving >= 1) {
       std::lock_guard<std::mutex> printing(G.print_lock);
       printf("%% WARNING: objective has no finite lower bound, "
@@ -832,14 +832,20 @@ inline bool close_leaf(const SharedProblem<Itv>& P, Worker<Itv>& W, SharedProgre
     }
   }
   else if(all_entailed(P, W)) {
-    // Any assignment of the remaining variables is a solution: report one of them.
+    // Any assignment of the remaining variables is a solution: report one of them. It takes the
+    // lower bound of the objective, so it is the best of this node. Without an objective, the
+    // other solutions are missing.
+    if(P.obj_vid < 0) { W.stats.exhaustive = false; }
     materialize_free_vars(P, W);
     return record_solution(P, W, G, cp, start);
   }
-  else if(cp.config.verbose_solving >= 1) {
-    std::lock_guard<std::mutex> printing(G.print_lock);
-    printf("%% WARNING: infinite element detected during branching, "
-           "search is not exhaustive\n");
+  else {
+    W.stats.exhaustive = false;
+    if(cp.config.verbose_solving >= 1) {
+      std::lock_guard<std::mutex> printing(G.print_lock);
+      printf("%% WARNING: infinite element detected during branching, "
+             "search is not exhaustive\n");
+    }
   }
   return false;
 }
