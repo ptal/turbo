@@ -58,7 +58,7 @@ void deduce_and_test(L& pir, int num_deds, const std::vector<Itv>& before, const
   GaussSeidelIteration{}.fixpoint(
     pir.num_deductions(),
     [&](size_t i) { return pir.deduce(i); });
-  /** Note: We don't test has_changed anymore due to the internal variable, it usually changes due to the unbounded domains of the internal variables. */
+  /** Note: We don't test the number of iterations due to the internal variable, it usually changes due to the unbounded domains of the internal variables. */
   for(int i = 0; i < after.size(); ++i) {
     EXPECT_EQ(pir[i], after[i]) << "pir[" << i << "]";
   }
@@ -76,13 +76,10 @@ void deduce_and_test_bot(L& pir, int num_deds, const std::vector<Itv>& before) {
   for(int i = 0; i < before.size(); ++i) {
     EXPECT_EQ(pir[i], before[i]) << "pir[" << i << "]";
   }
-  UB<bool> has_changed = false;
-  GaussSeidelIteration{}.fixpoint(
+  int iterations = GaussSeidelIteration{}.fixpoint(
     pir.num_deductions(),
-    [&](size_t i) { return pir.deduce(i); },
-    has_changed
-  );
-  EXPECT_TRUE(has_changed);
+    [&](size_t i) { return pir.deduce(i); });
+  EXPECT_GT(iterations, 1); // Something changed.
   EXPECT_TRUE(pir.is_bot());
 }
 
@@ -105,11 +102,9 @@ void deduce_and_test2(L& ipc, const std::vector<Itv>& before, const std::vector<
   if(std::ranges::all_of(before, [](const Itv& itv) { return itv.lb().load() == itv.ub().load(); })) {
     test_completeness = true;
   }
-  UB<bool> has_changed = false;
   GaussSeidelIteration{}.fixpoint(
     ipc.num_deductions(),
-    [&](size_t i) { return ipc.deduce(i); },
-    has_changed);
+    [&](size_t i) { return ipc.deduce(i); });
   if(ipc.is_bot()) {
     EXPECT_TRUE(has_bot);
   }

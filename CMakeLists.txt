@@ -25,7 +25,6 @@ option(WITH_XCSP3PARSER "Add support for parsing XCSP3 .xml files" ON)
 option(NO_CONCURRENT_MANAGED_MEMORY "Add support for platform not supporting concurrent managed access to memory on GPUs (use pinned memory instead)." OFF)
 option(TURBO_BUILD_DOC "Build the documentation of Turbo." OFF)
 option(TURBO_BUILD_TESTS "Build the unit tests of Turbo (interpretation of logical formulas)." OFF)
-option(TURBO_NO_ENTAILED_PROP_REMOVAL "Do not remove the entailed propagators." ON)
 
 if(MSVC)
   set(WITH_XCSP3PARSER OFF)  # XCSP3-CPP-Parser has dependencies on gcc that break MSVC
@@ -41,6 +40,8 @@ include(FetchContent)
 if(LOCAL_DEPS)
   FetchContent_Declare(lala_pc SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../lala-pc/")
   FetchContent_Declare(lala_parsing SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../lala-parsing/")
+  # EXCLUDE_FROM_ALL: do not build the benchmarks of lala-fixpoint.
+  FetchContent_Declare(lala_fixpoint SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../lala-fixpoint/" EXCLUDE_FROM_ALL)
 else()
   FetchContent_Declare(
     lala_pc
@@ -53,9 +54,17 @@ else()
     GIT_REPOSITORY "https://github.com/lattice-land/lala-parsing.git"
     GIT_TAG        v1.2.8
   )
+
+  FetchContent_Declare(
+    lala_fixpoint
+    GIT_REPOSITORY "https://github.com/lattice-land/lala-fixpoint.git"
+    GIT_TAG        81f0ebed4ed63fb5585f9ae4ecc8dca1c68372f7 # There is no release yet.
+    EXCLUDE_FROM_ALL
+  )
 endif()
 
-FetchContent_MakeAvailable(lala_parsing lala_pc)
+# lala_fixpoint comes last, so the versions of cuda-battery and lala-interval are those of lala-core.
+FetchContent_MakeAvailable(lala_parsing lala_pc lala_fixpoint)
 
 # Turbo executable
 
@@ -82,10 +91,6 @@ target_compile_options(turbo PRIVATE "$<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CUDA_CO
 
 target_compile_definitions(turbo PRIVATE CUDA_THREADS_PER_BLOCK=256)
 
-if(TURBO_NO_ENTAILED_PROP_REMOVAL)
-  target_compile_definitions(turbo PRIVATE TURBO_NO_ENTAILED_PROP_REMOVAL)
-endif()
-
 if(WITH_XCSP3PARSER)
   target_compile_definitions(turbo PRIVATE WITH_XCSP3PARSER)
 endif()
@@ -94,7 +99,7 @@ if(NO_CONCURRENT_MANAGED_MEMORY)
   target_compile_definitions(turbo PRIVATE NO_CONCURRENT_MANAGED_MEMORY)
 endif()
 
-target_link_libraries(turbo PRIVATE lala_parsing lala_pc)
+target_link_libraries(turbo PRIVATE lala_fixpoint lala_parsing lala_pc)
 target_link_options(turbo PRIVATE
     $<$<AND:$<BOOL:${WITH_ASAN}>,$<CXX_COMPILER_ID:GNU>>:-fsanitize=address;-static-libasan>
     $<$<AND:$<BOOL:${WITH_ASAN}>,$<CXX_COMPILER_ID:Clang>>:-fsanitize=address>
@@ -133,7 +138,7 @@ if(TURBO_BUILD_TESTS)
     add_executable(${test_name} ${file})
     target_include_directories(${test_name} PRIVATE include tests/include)
     target_compile_definitions(${test_name} PRIVATE CUDA_THREADS_PER_BLOCK=256) # Used in config.hpp.
-    target_link_libraries(${test_name} lala_parsing lala_pc gtest_main)
+    target_link_libraries(${test_name} lala_fixpoint lala_parsing lala_pc gtest_main)
     gtest_discover_tests(${test_name})
   endforeach()
 endif()
