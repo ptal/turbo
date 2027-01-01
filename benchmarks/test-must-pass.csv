@@ -34,6 +34,9 @@
 "benchmarks/test-must-pass/fzn/universe_product_overflow.fzn",2000050000
 "benchmarks/test-must-pass/fzn/universe_unbounded.fzn",2
 "benchmarks/test-must-pass/fzn/universe_bounded.fzn",100
+"benchmarks/test-must-pass/fzn/universe_bounded32.fzn",20000000
+"benchmarks/test-must-pass/fzn/universe_product_overflow16.fzn",10000
+"benchmarks/test-must-pass/fzn/universe_product_overflow_float.fzn",5000000
 "benchmarks/test-must-pass/fzn/universe_max_domain64.fzn",9223372036854775795
 "benchmarks/test-must-pass/fzn/universe_domain_beyond64.fzn",2
 "benchmarks/test-must-pass/fzn/universe_domain_beyond64_propagated.fzn",599

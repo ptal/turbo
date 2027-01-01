@@ -41,10 +41,12 @@ void usage_and_exit(const std::string& program_name) {
   std::cout << "Benchmarking options (should normally not be used):" << std::endl;
   std::cout << "\t-disable_simplify: Disable the simplification step." << std::endl;
   std::cout << "\t-globalmem: Store all data abstract elements in the global memory and do not try to optimise using shared memory." << std::endl;
-  std::cout << "\t-universe <auto|b32|inf32|inf64>: Choose the abstract universe used during the solving (default: auto, the lightest universe that is sound for the instance). It is an error to choose a universe lighter than the one selected by auto. The preprocessing always uses inf64." << std::endl;
-  std::cout << "\t\t b32: 32-bit intervals with bounded arithmetic (no infinity, no overflow check)." << std::endl;
-  std::cout << "\t\t inf32: 32-bit intervals with infinity arithmetic (overflows are saturated)." << std::endl;
-  std::cout << "\t\t inf64: 64-bit intervals with infinity arithmetic." << std::endl;
+  std::cout << "\t-universe <auto|b16|b32|inf32|inf64|bfloat|inffloat>: Choose the abstract universe used during the solving (default: auto, see below). It is an error to choose a universe that is not sound for the instance. The preprocessing always uses inf64." << std::endl;
+  std::cout << "\t\t b16, b32: 16-bit and 32-bit intervals with bounded arithmetic (no infinity, no overflow check)." << std::endl;
+  std::cout << "\t\t inf32, inf64: 32-bit and 64-bit intervals with infinity arithmetic (overflows are saturated)." << std::endl;
+  std::cout << "\t\t bfloat: same as b32, but the integers are represented by floating-point numbers (below 2^24)." << std::endl;
+  std::cout << "\t\t inffloat: same as bfloat, with infinity arithmetic." << std::endl;
+  std::cout << "\t\t auto selects the first sound universe among bfloat, b32, inffloat, inf32 and inf64." << std::endl;
   exit(EXIT_FAILURE);
 }
 
@@ -199,11 +201,14 @@ Configuration<battery::standard_allocator> parse_args(int argc, char** argv) {
   std::string universe;
   if(input.read_string("-universe", universe)) {
     if(universe == "auto") { config.universe = UniverseKind::AUTO; }
+    else if(universe == "b16") { config.universe = UniverseKind::B16; }
     else if(universe == "b32") { config.universe = UniverseKind::B32; }
     else if(universe == "inf32") { config.universe = UniverseKind::INF32; }
     else if(universe == "inf64") { config.universe = UniverseKind::INF64; }
+    else if(universe == "bfloat") { config.universe = UniverseKind::BFLOAT; }
+    else if(universe == "inffloat") { config.universe = UniverseKind::INFFLOAT; }
     else {
-      std::cerr << "Unknown universe -universe " << universe << " (expected auto, b32, inf32 or inf64)." << std::endl;
+      std::cerr << "Unknown universe -universe " << universe << " (expected auto, b16, b32, inf32, inf64, bfloat or inffloat)." << std::endl;
       exit(EXIT_FAILURE);
     }
   }

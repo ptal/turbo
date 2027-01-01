@@ -484,19 +484,21 @@ __global__ void reduce_blocks(UnifiedData<Itv>*, GridData<Itv>*);
 template <class Itv>
 __global__ void deallocate_global_data(bt::unique_ptr<GridData<Itv>, bt::global_allocator>*);
 
-/** The universe used for solving: the lightest one, unless a heavier one is chosen by the option `-universe`. */
+/** The universe used for solving: the one of `select_universe`, unless another sound universe is chosen by the option `-universe`. */
 UniverseKind choose_universe(const CP<Itv64Inf>& cp) {
-  UniverseSelection selection = select_universe<int>(*cp.store, *cp.iprop);
+  UniverseSelection selection = select_universe(*cp.store, *cp.iprop);
   if(cp.config.verbose_solving >= 1) {
-    printf("%% Lightest sound universe: %s%s%s.\n", name_of_universe(selection.kind),
+    printf("%% Selected universe: %s%s%s.\n", name_of_universe(selection.kind),
       selection.reason.empty() ? "" : ", because ", selection.reason.c_str());
   }
   if(cp.config.universe == UniverseKind::AUTO) {
     return selection.kind;
   }
-  if(cp.config.universe < selection.kind) {
+  std::string reason = dispatch_universe(cp.config.universe,
+    [&]<class Itv>() { return why_unsound<Itv>(*cp.store, *cp.iprop); });
+  if(!reason.empty()) {
     printf("%% ERROR: The universe `-universe %s` is not safe for this instance, because %s. Use `-universe %s` or `-universe auto`.\n",
-      name_of_universe(cp.config.universe), selection.reason.c_str(), name_of_universe(selection.kind));
+      name_of_universe(cp.config.universe), reason.c_str(), name_of_universe(selection.kind));
     exit(EXIT_FAILURE);
   }
   return cp.config.universe;
@@ -517,11 +519,7 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
     cp.print_mzn_statistics();
     return;
   }
-  switch(choose_universe(cp)) {
-    case UniverseKind::B32: solve<Itv32Bounded>(cp, start); break;
-    case UniverseKind::INF32: solve<Itv32Inf>(cp, start); break;
-    default: solve<Itv64Inf>(cp, start); break;
-  }
+  dispatch_universe(choose_universe(cp), [&]<class Itv>() { solve<Itv>(cp, start); });
 }
 
 /** Solve the preprocessed problem `cp` on the GPU, where the domains of the variables are converted to `Itv`. */
@@ -1149,7 +1147,7 @@ __device__ INLINE void propagate(UnifiedData<Itv>& unified_data, GridData<Itv>& 
           block_data.stats.solutions++;
           if(config.verbose_solving >= 2) {
             grid_data.print_lock.acquire();
-            printf("%% objective="); block_data.best_bound.print(); printf("\n");
+            printf("%% objective="); Itv(block_data.best_bound.load()).print_ub(); printf("\n");
             grid_data.print_lock.release();
           }
         }

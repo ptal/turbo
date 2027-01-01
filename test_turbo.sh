@@ -82,6 +82,12 @@ while read -r line; do
           mismatch=1
       fi
 
+      # The variables are integers, whatever the universe used for the solving.
+      if grep -v '^%' <<< "$out" | grep -qE '[0-9]\.[0-9]'; then
+          status="✗ [solution with decimals]"
+          mismatch=1
+      fi
+
       status="$status [${problem_name}]"
 
       # tack on the time
