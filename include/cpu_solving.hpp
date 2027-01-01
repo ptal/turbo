@@ -9,7 +9,7 @@
 // and the search seeds it from the branching decisions themselves instead of recording which
 // domains a backtrack touched.
 // It is also the architecture a CPU-only build can run: the other entry point compiles to a stub
-// that refuses to solve without a CUDA compiler (barebones_dive_and_solve.hpp:1073-1077).
+// that refuses to solve without a CUDA compiler.
 //
 // Solver state is split by write ownership:
 // SharedProblem is built once and then read only,
@@ -25,24 +25,24 @@
 
 namespace cpu3 {
 
-using CPT      = CP<Itv>;
-using IStore   = typename CPT::IStore;
-using IProp    = typename CPT::IProp;
-using LIStore  = typename CPT::LIStore;
-using BasicAlloc = typename CPT::basic_allocator_type;
-using StoreAlloc = typename IStore::allocator_type;   // store.snapshot() returns snapshot_type<StoreAlloc>
-using value_t  = typename Itv::value_type;
-using LB2      = typename Itv::lb_type::basic_type;   // lower-bound lattice LB: meet = max
-using UB2      = typename Itv::ub_type::basic_type;   // upper-bound lattice UB: meet = min
-using StrategiesType = SearchStrategies<BasicAlloc>;
+template <class Itv> using IStore     = typename CP<Itv>::IStore;
+template <class Itv> using IProp      = typename CP<Itv>::IProp;
+template <class Itv> using LIStore    = typename CP<Itv>::LIStore;
+template <class Itv> using BasicAlloc = typename CP<Itv>::basic_allocator_type;
+template <class Itv> using StoreAlloc = typename IStore<Itv>::allocator_type;   // store.snapshot() returns snapshot_type<StoreAlloc>
+template <class Itv> using value_t    = typename Itv::value_type;
+template <class Itv> using LB2        = typename Itv::lb_type::basic_type;   // lower-bound lattice LB: meet = max
+template <class Itv> using UB2        = typename Itv::ub_type::basic_type;   // upper-bound lattice UB: meet = min
+template <class Itv> using StrategiesType = SearchStrategies<BasicAlloc<Itv>>;
 
 /** Built once, then frozen. A multi-threaded variant keeps one instance shared by all search threads. */
+template <class Itv>
 struct SharedProblem {
-  // Not const: PIR::deduce_mask mutates the store through `sub` (pir.hpp:340 is non-const).
+  // Not const: PIR::deduce mutates the store through `sub`.
   // A multi-threaded variant moves this member into Worker: each search thread needs its own
   // PIR shell pointing at its own store, while the bytecodes stay shared through
-  // battery::root_ptr (see the sharing path of PIR::init_bytecodes in pir.hpp:174-187).
-  IProp& iprop;
+  // battery::root_ptr (see the sharing path of PIR::init_bytecodes).
+  IProp<Itv>& iprop;
   int num_vars;
   int num_constraints;
 
@@ -50,15 +50,15 @@ struct SharedProblem {
   battery::vector<int> csr;            // at most 3 * C ints (operand de-duplication below)
   battery::vector<int> csr_offset;     // V + 1 ints; csr_offset[v]..csr_offset[v+1] are v's constraints
 
-  const StrategiesType& strategies;
+  const StrategiesType<Itv>& strategies;
   int   first_strategy;                // skip the EPS strategy: eps_var_order != "default" ? 1 : 0
   // = cp.minimize_obj_var.vid(); -1 means a satisfaction problem. The sentinel is the same
-  // convention AVar already uses: AVar::vid() returns -1 for an untyped variable
-  // (logic/ast.hpp:69-71), which is how a missing objective is encoded upstream. Holding a vid
-  // rather than an AVar also matches VStore::project, which takes an `int`.
+  // convention AVar already uses: AVar::vid() returns -1 for an untyped variable, which is how
+  // a missing objective is encoded upstream. Holding a vid rather than an AVar also matches
+  // VStore::project, which takes an `int`.
   int   obj_vid;
 
-  SharedProblem(IProp& iprop, int num_vars, const StrategiesType& strategies,
+  SharedProblem(IProp<Itv>& iprop, int num_vars, const StrategiesType<Itv>& strategies,
                 int first_strategy, int obj_vid)
    : iprop(iprop)
    , num_vars(num_vars)
@@ -114,7 +114,8 @@ class WorklistQueue {
   int head, tail, count, cap, nconsts;
 
 public:
-  explicit WorklistQueue(const SharedProblem& P)
+  template <class Itv>
+  explicit WorklistQueue(const SharedProblem<Itv>& P)
    : csr(P.csr), csr_offset(P.csr_offset)
    , queue(P.num_constraints > 0 ? P.num_constraints : 1)
    , in_queue(P.num_constraints, (char)0)
@@ -168,16 +169,17 @@ public:
 
 /** Search state owned by a single thread. A multi-threaded variant gives each thread its
  *  own instance; nothing here is shared. */
+template <class Itv>
 struct Worker {
   // Domain state
-  IStore& store;
+  IStore<Itv>& store;
   // The type must be snapshot_type<StoreAlloc>: VStore::snapshot(alloc) returns
   // snapshot_type<decltype(alloc)>, and we pass store.get_allocator() (= StoreAlloc),
   // not BasicAlloc.
   //
   // PLACEHOLDER VALUE at construction: the constructor below takes this snapshot
   // immediately, before the root node has been propagated, so it captures the unpropagated
-  // domains rather than the real root. The real snapshot is taken in cpu_solve3's main
+  // domains rather than the real root. The real snapshot is taken in solve's main
   // search loop, at most once, at the iteration where W.depth == 0, right after that
   // iteration's fixpoint and before the first branch is pushed. It has to be taken there and
   // not earlier: every later backtrack restores this snapshot without re-running any
@@ -187,10 +189,10 @@ struct Worker {
   // Skipped entirely when the root store is already bot after that first fixpoint: the main
   // loop breaks immediately on that same iteration (depth == 0, is_leaf), so no backtrack
   // ever runs and this placeholder is never read.
-  IStore::snapshot_type<StoreAlloc> root_snapshot;
+  typename IStore<Itv>::template snapshot_type<StoreAlloc<Itv>> root_snapshot;
   // The cursor values to restore on backtracking. Without subproblem splitting the root is
   // the whole tree, so these end up equal to their initial values -- the depth-0 capture in
-  // cpu_solve3 assigns them every run, making that assignment dead today. The lines are kept
+  // solve assigns them every run, making that assignment dead today. The lines are kept
   // rather than special-cased because a future subproblem variant starts its root cursor
   // wherever the subproblem split left off, not at the strategy's initial position.
   int root_strategy;
@@ -207,13 +209,13 @@ struct Worker {
 
   // Branch-and-bound state
   bool    has_best;
-  value_t best_bound;
-  LIStore& best_store;
+  value_t<Itv> best_bound;
+  LIStore<Itv>& best_store;
 
   // Statistics
-  Statistics<BasicAlloc>& stats;
+  Statistics<BasicAlloc<Itv>>& stats;
 
-  Worker(const SharedProblem& P, IStore& store, LIStore& best_store, Statistics<BasicAlloc>& stats)
+  Worker(const SharedProblem<Itv>& P, IStore<Itv>& store, LIStore<Itv>& best_store, Statistics<BasicAlloc<Itv>>& stats)
    : store(store)
    , root_snapshot(store.snapshot(store.get_allocator()))
    , root_strategy(P.first_strategy), root_next_var(0)
@@ -230,7 +232,8 @@ struct Worker {
 /** How many variables a strategy covers.
  *  An empty `vars` is the existing convention meaning "this strategy applies to every
  *  variable in the store". */
-inline int strategy_size(const SharedProblem& P, int s) {
+template <class Itv>
+inline int strategy_size(const SharedProblem<Itv>& P, int s) {
   const auto& vars = P.strategies[s].vars;
   return vars.empty() ? P.num_vars : static_cast<int>(vars.size());
 }
@@ -240,7 +243,8 @@ inline int strategy_size(const SharedProblem& P, int s) {
  *  "recording the decision / embedding" once a variable has been chosen.
  *  Declared first because dom_at is defined as a one-line composition of it: the two cannot
  *  disagree about which variable (s, i) denotes. */
-inline int var_at(const SharedProblem& P, int s, int i) {
+template <class Itv>
+inline int var_at(const SharedProblem<Itv>& P, int s, int i) {
   const auto& vars = P.strategies[s].vars;
   return vars.empty() ? i : vars[i].vid();
 }
@@ -254,7 +258,8 @@ inline int var_at(const SharedProblem& P, int s, int i) {
  *    - vars is empty -> by convention "applies to every variable"; i is directly the store's
  *      variable number
  *  Implemented as store[var_at(s, i)], so the two functions always agree on the variable. */
-inline const Itv& dom_at(const SharedProblem& P, const Worker& W, int s, int i) {
+template <class Itv>
+inline const Itv& dom_at(const SharedProblem<Itv>& P, const Worker<Itv>& W, int s, int i) {
   return W.store[var_at(P, s, i)];
 }
 
@@ -263,6 +268,7 @@ inline const Itv& dom_at(const SharedProblem& P, const Worker& W, int s, int i) 
  *  the side the value order needs": the weaker check does not block non-termination --
  *  x in [0, +inf) with indomain_min would produce x=0/x>0 -> x=1/x>1 -> ... an infinite
  *  descent. */
+template <class Itv>
 inline bool is_splittable(const Itv& dom) {
   return dom.lb().load() != dom.ub().load()
       && !dom.lb().is_top() && !dom.ub().is_top();
@@ -275,19 +281,16 @@ inline bool is_splittable(const Itv& dom) {
  *      never turns back into an interval. Advancing past it is safe.
  *    - unbounded is TEMPORARY: propagation may give the variable finite bounds later.
  *      Advancing past it would permanently abandon that variable on this path.
- *  Violating this loses solutions silently. Two known violations exist: one mixes
- *  "non-singleton" and "both bounds finite" into a single guard and then advances the cursor
- *  to the selected index (barebones_dive_and_solve.hpp:256, :300, :315); the other advances
- *  the strategy cursor because "this strategy currently has nothing splittable", which is
- *  equally temporary. The correct behaviour is SplitStrategy::move_to_next_unassigned_var
- *  (split_strategy.hpp:218-232).
+ *  Violating this loses solutions silently. The correct behaviour is
+ *  SplitStrategy::move_to_next_unassigned_var.
  *
  *  Deliberately NOT named ..._branching: the cursor tracks the boundary of the assigned
  *  prefix, not the variable we will branch on. They differ for two independent reasons:
  *  (a) the variable it stops at may be unbounded and therefore unsplittable;
  *  (b) FIRST_FAIL and friends pick some other variable in [cursor, n).
  */
-inline void move_cursor_to_next_unassigned(const SharedProblem& P, Worker& W) {
+template <class Itv>
+inline void move_cursor_to_next_unassigned(const SharedProblem<Itv>& P, Worker<Itv>& W) {
   while(W.current_strategy < static_cast<int>(P.strategies.size())) {
     int n = strategy_size(P, W.current_strategy);
     while(W.next_unassigned_var < n) {
@@ -320,11 +323,10 @@ enum class SelectResult {
  *  So all four variable orders share this one loop; only the lambda passed in differs.
  *
  *  The single line `best.meet(challenger)` both "updates the best value" and "answers
- *  whether to switch index": it only returns true on a STRICT improvement
- *  (ub.hpp:99-105 and lb.hpp:98-104 in lala-interval), so on a tie best_i is left unchanged -- tie-breaking is
- *  "smallest index", matching SplitStrategy. */
-template <class KeyFn>
-bool pick_best_by_key(const SharedProblem& P, const Worker& W, int s, int from,
+ *  whether to switch index": it only returns true on a STRICT improvement, so on a tie best_i
+ *  is left unchanged -- tie-breaking is "smallest index", matching SplitStrategy. */
+template <class Itv, class KeyFn>
+bool pick_best_by_key(const SharedProblem<Itv>& P, const Worker<Itv>& W, int s, int from,
                       KeyFn key, int& out)
 {
   int n = strategy_size(P, s);
@@ -352,13 +354,13 @@ bool pick_best_by_key(const SharedProblem& P, const Worker& W, int s, int from,
  *  strategy's variable order.
  *  READ-ONLY: Worker is declared const, so the compiler guarantees this never touches the
  *  cursor. */
-inline bool pick_by_order(const SharedProblem& P, const Worker& W, int s, int from, int& out) {
+template <class Itv>
+inline bool pick_by_order(const SharedProblem<Itv>& P, const Worker<Itv>& W, int s, int from, int& out) {
   const auto& strat = P.strategies[s];
   switch(strat.var_order) {
     // INPUT_ORDER / RANDOM want the "first" splittable variable, so they leave as soon as
     // one is found. RANDOM follows the same path because randomisation already happened
-    // once, during preprocess, when shuffle_random_strategies shuffled vars
-    // (search_strategy.hpp:165-178).
+    // once, during preprocess, when shuffle_random_strategies shuffled vars.
     case VariableOrder::INPUT_ORDER:
     case VariableOrder::RANDOM: {
       int n = strategy_size(P, s);
@@ -372,16 +374,16 @@ inline bool pick_by_order(const SharedProblem& P, const Worker& W, int s, int fr
     }
     case VariableOrder::FIRST_FAIL:
       return pick_best_by_key(P, W, s, from,
-        [](const Itv& dom){ return UB2(dom.ub().load() - dom.lb().load()); }, out);
+        [](const Itv& dom){ return UB<size_t>(dom.count()); }, out);
     case VariableOrder::ANTI_FIRST_FAIL:
       return pick_best_by_key(P, W, s, from,
-        [](const Itv& dom){ return LB2(dom.ub().load() - dom.lb().load()); }, out);
+        [](const Itv& dom){ return LB<size_t>(dom.count()); }, out);
     case VariableOrder::LARGEST:
       return pick_best_by_key(P, W, s, from,
-        [](const Itv& dom){ return LB2(dom.ub().load()); }, out);
+        [](const Itv& dom){ return LB2<Itv>(dom.ub().load()); }, out);
     case VariableOrder::SMALLEST:
       return pick_best_by_key(P, W, s, from,
-        [](const Itv& dom){ return UB2(dom.lb().load()); }, out);
+        [](const Itv& dom){ return UB2<Itv>(dom.lb().load()); }, out);
     default:
       assert(false);
       return false;
@@ -390,12 +392,13 @@ inline bool pick_by_order(const SharedProblem& P, const Worker& W, int s, int fr
 
 /** Called once per node by the main loop's step III.
  *  (1) advances the cursor and is the only place that moves it FORWARD; the backtrack step
- *      in cpu_solve3 (step IV below) additionally resets it wholesale to the root position,
+ *      in solve (step IV below) additionally resets it wholesale to the root position,
  *      which is conservative and can never skip a variable.
  *  (2) is a read-only scan that never touches either cursor, so when nothing splittable is
  *      found the next node re-scans from the same position -- propagation may have bounded
  *      the blocking variable by then. */
-inline SelectResult select_branching_var(const SharedProblem& P, Worker& W,
+template <class Itv>
+inline SelectResult select_branching_var(const SharedProblem<Itv>& P, Worker<Itv>& W,
                                   int& out, ValueOrder& vo)
 {
   move_cursor_to_next_unassigned(P, W);
@@ -413,12 +416,12 @@ inline SelectResult select_branching_var(const SharedProblem& P, Worker& W,
 }
 
 /** Push a branching decision onto the decisions stack.
- *  The four value-order formulas are transcribed to match barebones::push_decision
- *  (barebones_dive_and_solve.hpp:353-392), which is already proven equivalent to
- *  SplitStrategy::make_branch (split_strategy.hpp:265-298, dispatched from :429-437).
+ *  The four value-order formulas are transcribed to match barebones::push_decision, which is
+ *  already proven equivalent to SplitStrategy::make_branch.
  *  Pure arithmetic, zero heap allocation -- contrast SplitStrategy, which builds a TFormula
  *  and runs the formula interpreter twice per node. */
-inline void push_decision(Worker& W, int x, ValueOrder vo) {
+template <class Itv>
+inline void push_decision(Worker<Itv>& W, int x, ValueOrder vo) {
   if(W.depth == static_cast<int>(W.decisions.size())) {
     W.decisions.resize(W.decisions.size() * 2);
   }
@@ -427,30 +430,28 @@ inline void push_decision(Worker& W, int x, ValueOrder vo) {
   b.current_idx = -1;
 
   const Itv& dom = W.store.project(x);
-  value_t l = dom.lb().load(), u = dom.ub().load();
+  value_t<Itv> l = dom.lb().load(), u = dom.ub().load();
   assert(l != u);                               // guaranteed by is_splittable
 
   switch(vo) {
     case ValueOrder::MIN:
       b.children[0] = Itv(l);
-      b.children[1] = Itv(l + value_t{1}, dom.ub());
+      b.children[1] = Itv(l + value_t<Itv>{1}, dom.ub());
       break;
     case ValueOrder::MAX:
       b.children[0] = Itv(u);
-      b.children[1] = Itv(dom.lb(), u - value_t{1});
+      b.children[1] = Itv(dom.lb(), u - value_t<Itv>{1});
       break;
     case ValueOrder::SPLIT: {
-      // Written as l+(u-l)/2 rather than (l+u)/2 to avoid overflow.
-      // Identical to SplitStrategy's median().lb() = l + fdiv(u-l, 2), since u >= l implies
-      // u-l >= 0.
-      value_t mid = l + (u - l) / value_t{2};
+      // midpoint() does not overflow, even on a domain wider than value_t can represent.
+      value_t<Itv> mid = dom.midpoint();
       b.children[0] = Itv(dom.lb(), mid);
-      b.children[1] = Itv(mid + value_t{1}, dom.ub());
+      b.children[1] = Itv(mid + value_t<Itv>{1}, dom.ub());
       break;
     }
     case ValueOrder::REVERSE_SPLIT: {
-      value_t mid = l + (u - l) / value_t{2};
-      b.children[0] = Itv(mid + value_t{1}, dom.ub());
+      value_t<Itv> mid = dom.midpoint();
+      b.children[0] = Itv(mid + value_t<Itv>{1}, dom.ub());
       b.children[1] = Itv(dom.lb(), mid);
       break;
     }
@@ -491,9 +492,9 @@ inline void push_decision(Worker& W, int x, ValueOrder vo) {
  *  (stop_after_n_solutions). Replaces the CP::on_solution_node() that Turbo 1.3 removed;
  *  the four steps below mirror what it did, with one difference in order: 1.2 printed and
  *  then incremented `stats.solutions`, whereas this increments and then prints. The output is
- *  identical: CP::print_solution(const BestStore&) (common_solving.hpp:792-795) calls
+ *  identical: CP::print_solution(const BestStore&) calls
  *  solver_output.print_solution(env, best_store, *simplifier), which never references `stats`
- *  or `solutions`, and stats.print_mzn_separator() (statistics.hpp:390-392), whose whole body
+ *  or `solutions`, and stats.print_mzn_separator(), whose whole body
  *  is printf("----------\n"). Neither can observe the counter, and its only other reader, the
  *  early-stop check, comes after both steps in either order.
  *
@@ -501,15 +502,16 @@ inline void push_decision(Worker& W, int x, ValueOrder vo) {
  *    - at ALL_ASSIGNED, obj is a singleton, so lb == ub
  *    - at a NO_SPLITTABLE rescue, every propagator is entailed, so the whole box is a
  *      solution and lb(obj) is the best value within it (the rescue branch in
- *      cpu_solve3's main loop takes this path) */
-inline bool record_solution(const SharedProblem& P, Worker& W, CPT& cp) {
+ *      solve's main loop takes this path) */
+template <class Itv>
+inline bool record_solution(const SharedProblem<Itv>& P, Worker<Itv>& W, CP<Itv>& cp) {
   if(P.obj_vid >= 0) {
-    value_t v = W.store.project(P.obj_vid).lb().load();
+    value_t<Itv> v = W.store.project(P.obj_vid).lb().load();
     if(W.has_best && v >= W.best_bound) { return false; }
     W.best_bound = v;
     W.has_best = true;
   }
-  W.store.extract(W.best_store);      // vstore.hpp:373-378 -- copies the whole data array and marks it non-bot
+  W.store.extract(W.best_store);      // copies the whole data array and marks it non-bot
   ++cp.stats.solutions;
   if(cp.is_printing_intermediate_sol()) { cp.print_solution(W.best_store); }
   // Satisfaction only: an optimization run keeps going until the tree is exhausted.
@@ -521,11 +523,9 @@ inline bool record_solution(const SharedProblem& P, Worker& W, CPT& cp) {
   return false;
 }
 
-/** Whether every propagator is currently entailed. O(C).
- *  cpu_solve2 pays a strictly larger test at every node: SearchTree::is_extractable
- *  delegates to PIR::is_extractable (pir.hpp:399-409), an O(C) ask loop followed by
- *  VStore's O(V) singleton check. Here the O(C) scan runs only on the rescue path. */
-inline bool all_entailed(const SharedProblem& P, const Worker& W) {
+/** Whether every propagator is currently entailed. O(C), and only on the rescue path. */
+template <class Itv>
+inline bool all_entailed(const SharedProblem<Itv>& P, const Worker<Itv>& W) {
   for(int i = 0; i < P.num_constraints; ++i) {
     if(!P.iprop.ask(i)) { return false; }
   }
@@ -539,48 +539,39 @@ inline bool all_entailed(const SharedProblem& P, const Worker& W) {
  *  ub, and 0 when the variable is free in both directions, which every such domain contains.
  *  Narrowing the store here is safe because the caller turns this node into a leaf, and the
  *  backtrack step restores the store from the root snapshot before anything else reads it. */
-inline void materialize_free_vars(const SharedProblem& P, Worker& W) {
+template <class Itv>
+inline void materialize_free_vars(const SharedProblem<Itv>& P, Worker<Itv>& W) {
   for(int i = 0; i < P.num_vars; ++i) {
     const Itv& dom = W.store.project(i);
     if(dom.lb().load() == dom.ub().load()) { continue; }   // already a singleton
-    value_t v = !dom.lb().is_top() ? dom.lb().load()
+    value_t<Itv> v = !dom.lb().is_top() ? dom.lb().load()
               : !dom.ub().is_top() ? dom.ub().load()
-              : value_t{0};
+              : value_t<Itv>{0};
     W.store.embed(i, Itv(v));                                // Interval(value_type) is [v, v]
   }
 }
 
-} // namespace cpu3
+/** Solve the preprocessed problem `cp`, where the domains of the variables are intervals of type `Itv`. */
+template <class Itv>
+void solve(CP<Itv>& cp, const std::chrono::steady_clock::time_point& start) {
+  cp.stats.print_stat("abstract_domain", name_of_abstract_domain<Itv>());
 
-void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
-  std::cout << "% Solver: cpu_solve3 \n" << std::endl;
-  auto start = std::chrono::steady_clock::now();
-
-  CP<Itv> cp(config);
-  cp.config.or_nodes = 1;              // single-threaded
-  cp.preprocess();                     // pointers to cp.store / cp.iprop are only valid after this
-  if(cp.iprop->is_bot()) {
-    cp.print_final_solution();
-    cp.print_mzn_statistics();
-    return;
-  }
-
-  cpu3::SharedProblem P(
+  SharedProblem<Itv> P(
     *cp.iprop,
     cp.store->vars(),
     cp.strategies,
     // Skip the EPS strategy. When -eps_var_order is given, push_eps_strategy inserts it at
-    // index 0 with an empty variable list (search_strategy.hpp:153-161), and an empty list
+    // index 0 with an empty variable list, and an empty list
     // means "every variable" -- so it would impose its own order on the whole tree in place
     // of the search annotations the model declared. It exists to carve out subproblems for
     // parallel search, which a sequential solver has no use for.
     cp.config.eps_var_order != "default" ? 1 : 0,
     cp.objective.is_satisfaction() ? -1 : cp.minimize_obj_var.vid());
-  cpu3::Worker W(P, *cp.store, *cp.best, cp.stats);
+  Worker<Itv> W(P, *cp.store, *cp.best, cp.stats);
 
   auto run = [&](int c) {
     auto bc  = P.iprop.load_deduce(c);
-    int mask = P.iprop.deduce_mask(bc);
+    int mask = P.iprop.deduce(bc);
     if(mask & 0b100) { W.wl.activate(bc.x); }
     if(mask & 0b010) { W.wl.activate(bc.y); }
     if(mask & 0b001) { W.wl.activate(bc.z); }
@@ -614,7 +605,7 @@ void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
     // always a fixpoint.
     if(P.obj_vid >= 0 && W.has_best) {
       if(W.store.embed(P.obj_vid,
-           Itv(Itv::lb_type::top(), Itv::ub_type(W.best_bound - cpu3::value_t{1})))) {
+           Itv(Itv::lb_type::top(), typename Itv::ub_type(W.best_bound - value_t<Itv>{1})))) {
         W.wl.activate(P.obj_vid);   // bound-driven activate: re-propagate the strengthened objective
       }
     }
@@ -645,9 +636,9 @@ void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
         W.root_next_var = W.next_unassigned_var;
       }
       int x = -1;  ValueOrder vo;
-      auto r = cpu3::select_branching_var(P, W, x, vo);
-      if(r == cpu3::SelectResult::SPLIT) {
-        cpu3::push_decision(W, x, vo);
+      auto r = select_branching_var(P, W, x, vo);
+      if(r == SelectResult::SPLIT) {
+        push_decision(W, x, vo);
         auto& b = W.decisions[W.depth - 1];
         if(cp.config.verbose_solving >= 3) {
           const Itv& d0 = W.store.project(b.var);
@@ -663,7 +654,7 @@ void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
         }
         is_leaf = false;
       }
-      else if(r == cpu3::SelectResult::ALL_ASSIGNED) {
+      else if(r == SelectResult::ALL_ASSIGNED) {
         // Every variable is a singleton: this leaf is a solution.
         // No entailment check is needed to reach that conclusion, unlike the NO_SPLITTABLE
         // rescue below (see all_entailed) -- the argument is sound only because
@@ -678,7 +669,7 @@ void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
         // variable list means "all variables". If that ever becomes conditional, this branch
         // prints non-solutions with no error.
         is_leaf = true;
-        stop_now |= cpu3::record_solution(P, W, cp);
+        stop_now |= record_solution(P, W, cp);
       }
       else {
         // NO_SPLITTABLE: an unbounded variable blocks every remaining strategy.
@@ -703,14 +694,14 @@ void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
                    "search is not exhaustive\n");
           }
         }
-        else if(cpu3::all_entailed(P, W)) {
+        else if(all_entailed(P, W)) {
           // Every propagator holds over the whole remaining box, so any point in it is a
           // solution. Pin the free variables to one such point so that what gets printed is
           // a concrete assignment rather than an unbounded interval: the printer emits
-          // lb() per variable (solver_output.hpp:105, sort.hpp:92), which would otherwise
+          // lb() per variable, which would otherwise
           // render an unbounded lower bound as the top symbol.
-          cpu3::materialize_free_vars(P, W);
-          stop_now |= cpu3::record_solution(P, W, cp);
+          materialize_free_vars(P, W);
+          stop_now |= record_solution(P, W, cp);
         }
         else if(cp.config.verbose_solving >= 1) {
           printf("%% WARNING: infinite element detected during branching, "
@@ -758,6 +749,30 @@ void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
   }
   cp.print_final_solution();
   cp.print_mzn_statistics();
+}
+
+} // namespace cpu3
+
+void cpu_solve3(const Configuration<battery::standard_allocator>& config) {
+  std::cout << "% Solver: cpu_solve3 \n" << std::endl;
+  if(config.universe != UniverseKind::AUTO) {
+    printf("%% WARNING: -arch cpu3 ignores -universe (it always uses the lightest sound universe).\n");
+  }
+  auto start = std::chrono::steady_clock::now();
+
+  CP<Itv64Inf> cp(config);
+  cp.config.or_nodes = 1;              // single-threaded
+  cp.preprocess();                     // pointers to cp.store / cp.iprop are only valid after this
+  if(cp.iprop->is_bot()) {
+    cp.print_final_solution();
+    cp.print_mzn_statistics();
+    return;
+  }
+  switch(select_universe<int>(*cp.store, *cp.iprop).kind) {
+    case UniverseKind::B32: { CP<Itv32Bounded> light(cp); cpu3::solve(light, start); break; }
+    case UniverseKind::INF32: { CP<Itv32Inf> light(cp); cpu3::solve(light, start); break; }
+    default: cpu3::solve(cp, start); break;
+  }
 }
 
 #endif
