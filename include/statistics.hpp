@@ -379,10 +379,10 @@ public:
     if(!print_statistics) { return; }
     printf("%%%%%%mzn-stat: objective=");
     if(is_minimization) {
-      obj.lb().print();
+      obj.print_lb();
     }
     else {
-      obj.ub().print();
+      obj.print_ub();
     }
     printf("\n");
   }

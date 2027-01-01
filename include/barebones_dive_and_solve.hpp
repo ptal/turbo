@@ -573,22 +573,20 @@ void solve(CP<Itv64Inf>& cp, const std::chrono::steady_clock::time_point& start)
   reduce_blocks<Itv><<<1,1>>>(unified_data.get(), grid_data->get());
   check_kernel_launch("reduce_blocks");
   CUDA_CHECK(cudaDeviceSynchronize());
-  // Converted in 64 bits because the floating-point bounds are not printed as integers.
-  VStore<Itv64Inf, bt::standard_allocator> best(*uroot.best);
   if(uroot.stats.solutions > 0) {
     // We add the time before the kernel starts to the time needed to find the best bound.
     uroot.stats.timers.time_of(Timer::LATEST_BEST_OBJ_FOUND) += time_to_kernel_start;
     if(uroot.stats.timers.time_of(Timer::FIRST_BLOCK_IDLE) != 0) {
       uroot.stats.timers.time_of(Timer::FIRST_BLOCK_IDLE) += time_to_kernel_start;
     }
-    cp.print_solution(best);
+    cp.print_solution(*uroot.best);
   }
   uroot.stats.print_mzn_final_separator();
   if(uroot.config.print_statistics) {
     uroot.config.print_mzn_statistics();
     uroot.stats.print_mzn_statistics(uroot.config.verbose_solving);
     if(uroot.objective.is_optimization() && uroot.stats.solutions > 0) {
-      uroot.stats.print_mzn_objective(best.project(uroot.objective.objective_var().vid()), uroot.objective.is_minimization());
+      uroot.stats.print_mzn_objective(uroot.best->project(uroot.objective.objective_var().vid()), uroot.objective.is_minimization());
     }
     unified_data->root.stats.print_mzn_end_stats();
   }
@@ -735,10 +733,8 @@ __global__ void initialize_global_data(
     block_data.timer = block_data.stats.stop_timer(Timer::KIND, block_data.timer); \
   }
 
-/** The number of registers is limited such that 4 blocks (2 with 64-bit bounds) can be resident on each SM. */
 template <class Itv>
-__global__ __launch_bounds__(CUDA_THREADS_PER_BLOCK, (sizeof(typename Itv::value_type) <= 4 ? 4 : 2))
-void gpu_barebones_solve(UnifiedData<Itv>* unified_data, GridData<Itv>* grid_data) {
+__global__ void gpu_barebones_solve(UnifiedData<Itv>* unified_data, GridData<Itv>* grid_data) {
   /** The pools of the components in shared memory must start at an address aligned on 16 bytes (see `MemoryConfig::bytes`). */
   extern __shared__ __align__(16) unsigned char shared_mem[];
   auto& config = unified_data->root.config;
@@ -1151,7 +1147,7 @@ __device__ INLINE void propagate(UnifiedData<Itv>& unified_data, GridData<Itv>& 
           block_data.stats.solutions++;
           if(config.verbose_solving >= 2) {
             grid_data.print_lock.acquire();
-            printf("%% objective=%lld\n", static_cast<long long int>(block_data.best_bound.load()));
+            printf("%% objective="); Itv(block_data.best_bound.load()).print_ub(); printf("\n");
             grid_data.print_lock.release();
           }
         }
