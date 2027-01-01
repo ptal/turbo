@@ -1270,8 +1270,11 @@ void cpu_solve(const Configuration<battery::standard_allocator>& config) {
     cp.print_mzn_statistics();
     return;
   }
+  // On CPU, 32-bit integers are faster than floats, and they are sound whenever floats are.
   switch(select_universe(*cp.store, *cp.iprop).kind) {
+    case UniverseKind::BFLOAT:
     case UniverseKind::B32: { CP<Itv32Bounded> light(cp); cpu::solve(light, start); break; }
+    case UniverseKind::INFFLOAT:
     case UniverseKind::INF32: { CP<Itv32Inf> light(cp); cpu::solve(light, start); break; }
     default: cpu::solve(cp, start); break;
   }
