@@ -1,6 +1,6 @@
 // Copyright 2026 Ching-Yao Tang
 //
-// What cpu3 prints when several workers find solutions of the same optimization problem.
+// What cpu prints when several workers find solutions of the same optimization problem.
 // FlatZinc readers take the last solution before `==========` for the optimum, so with `-i` the
 // printed objective values must only ever improve, whichever worker found them. The order in
 // which two workers reach record_solution is imposed here, because a real run only shows the
@@ -33,9 +33,9 @@ struct TwoWorkers {
   std::string path;
   Configuration<battery::standard_allocator> config;
   std::unique_ptr<CP<Itv>> cp;
-  std::unique_ptr<cpu3::SharedProblem<Itv>> P;
-  cpu3::SharedProgress<Itv> G;
-  std::unique_ptr<cpu3::WorkerSlot<Itv>> a, b;
+  std::unique_ptr<cpu::SharedProblem<Itv>> P;
+  cpu::SharedProgress<Itv> G;
+  std::unique_ptr<cpu::WorkerSlot<Itv>> a, b;
   std::chrono::steady_clock::time_point start;
 
   TwoWorkers(): G(2), start(std::chrono::steady_clock::now()) {
@@ -47,18 +47,18 @@ struct TwoWorkers {
     config.print_intermediate_solutions = true;
     cp = std::make_unique<CP<Itv>>(config);
     cp->preprocess();
-    P = std::make_unique<cpu3::SharedProblem<Itv>>(*cp->iprop, cp->store->vars(), cp->strategies,
+    P = std::make_unique<cpu::SharedProblem<Itv>>(*cp->iprop, cp->store->vars(), cp->strategies,
                                               false, cp->minimize_obj_var.vid());
-    a = std::make_unique<cpu3::WorkerSlot<Itv>>(*P, *cp, 0);
-    b = std::make_unique<cpu3::WorkerSlot<Itv>>(*P, *cp, 1);
+    a = std::make_unique<cpu::WorkerSlot<Itv>>(*P, *cp, 0);
+    b = std::make_unique<cpu::WorkerSlot<Itv>>(*P, *cp, 1);
   }
 
   ~TwoWorkers() { std::remove(path.c_str()); }
 
   /** Let `slot`'s worker reach a solution whose objective is `v`. */
-  void find(cpu3::WorkerSlot<Itv>& slot, int v) {
+  void find(cpu::WorkerSlot<Itv>& slot, int v) {
     slot.store->embed(P->obj_vid, Itv(v));
-    cpu3::record_solution(*P, slot.worker, G, *cp, start);
+    cpu::record_solution(*P, slot.worker, G, *cp, start);
   }
 };
 
@@ -68,7 +68,7 @@ const std::string printed(int v) {
 
 } // namespace
 
-TEST(Cpu3Output, WorseSolutionOfAnotherWorkerIsNotPrinted) {
+TEST(CpuOutput, WorseSolutionOfAnotherWorkerIsNotPrinted) {
   TwoWorkers t;
   testing::internal::CaptureStdout();
   t.find(*t.a, 3);
@@ -76,7 +76,7 @@ TEST(Cpu3Output, WorseSolutionOfAnotherWorkerIsNotPrinted) {
   EXPECT_EQ(testing::internal::GetCapturedStdout(), printed(3));
 }
 
-TEST(Cpu3Output, EqualSolutionOfAnotherWorkerIsNotPrintedAgain) {
+TEST(CpuOutput, EqualSolutionOfAnotherWorkerIsNotPrintedAgain) {
   TwoWorkers t;
   testing::internal::CaptureStdout();
   t.find(*t.a, 3);
@@ -84,7 +84,7 @@ TEST(Cpu3Output, EqualSolutionOfAnotherWorkerIsNotPrintedAgain) {
   EXPECT_EQ(testing::internal::GetCapturedStdout(), printed(3));
 }
 
-TEST(Cpu3Output, BetterSolutionOfAnotherWorkerIsPrinted) {
+TEST(CpuOutput, BetterSolutionOfAnotherWorkerIsPrinted) {
   TwoWorkers t;
   testing::internal::CaptureStdout();
   t.find(*t.a, 5);
@@ -94,7 +94,7 @@ TEST(Cpu3Output, BetterSolutionOfAnotherWorkerIsPrinted) {
 
 // Worker a publishes 5 and then has to wait for `print_lock`; by the time it gets the lock, 3 has
 // been published. Printing 5 now would put it after the better solution.
-TEST(Cpu3Output, SolutionOvertakenWhileWaitingToPrintIsNotPrinted) {
+TEST(CpuOutput, SolutionOvertakenWhileWaitingToPrintIsNotPrinted) {
   TwoWorkers t;
   testing::internal::CaptureStdout();
   std::thread slow;

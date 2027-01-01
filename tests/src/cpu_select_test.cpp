@@ -1,6 +1,6 @@
 // Copyright 2026 Ching-Yao Tang
 //
-// Direct tests of cpu3's branching-variable selection layer. The tie-break rule of the
+// Direct tests of cpu's branching-variable selection layer. The tie-break rule of the
 // tournament and the cursor's permanent-property rule are pinned here instead of being
 // inferred from a node count on a full benchmark run.
 
@@ -16,7 +16,7 @@
 
 #include "cpu_solving.hpp"
 
-using namespace cpu3;
+using namespace cpu;
 
 using Itv = Itv64Inf;
 
@@ -64,7 +64,7 @@ struct Fixture {
 
 } // namespace
 
-TEST(Cpu3Select, TieKeepsSmallestIndex) {
+TEST(CpuSelect, TieKeepsSmallestIndex) {
   // first_fail, two variables with the SAME domain size. The fold-left tournament must
   // keep the first one, because meet() returns true only on a strict improvement.
   Fixture f({Itv(0, 5), Itv(10, 15)}, VariableOrder::FIRST_FAIL);
@@ -75,7 +75,7 @@ TEST(Cpu3Select, TieKeepsSmallestIndex) {
   EXPECT_EQ(chosen, 0);
 }
 
-TEST(Cpu3Select, StrictImprovementSwitchesIndex) {
+TEST(CpuSelect, StrictImprovementSwitchesIndex) {
   // first_fail, the second variable strictly smaller -> it wins.
   Fixture f({Itv(0, 5), Itv(10, 12)}, VariableOrder::FIRST_FAIL);
   int chosen = -1;
@@ -84,7 +84,7 @@ TEST(Cpu3Select, StrictImprovementSwitchesIndex) {
   EXPECT_EQ(chosen, 1);
 }
 
-TEST(Cpu3Select, CursorAdvancesOnlyPastSingletons) {
+TEST(CpuSelect, CursorAdvancesOnlyPastSingletons) {
   // Invariant (a): a singleton is a permanent property, so the cursor may pass it;
   // an unbounded-but-not-singleton variable is a temporary property and must NOT
   // advance the cursor, or that variable is permanently abandoned on this path.
@@ -99,7 +99,7 @@ TEST(Cpu3Select, CursorAdvancesOnlyPastSingletons) {
   EXPECT_EQ(f.W.next_unassigned_var, 1);   // passed the singleton at 0, stopped at the unbounded 1
 }
 
-TEST(Cpu3Select, EmptyVarsMeansEveryVariable) {
+TEST(CpuSelect, EmptyVarsMeansEveryVariable) {
   // An empty strategy vars list is the project convention for "all variables",
   // so var_at(s, i) == i and strategy_size(s) == P.num_vars.
   Fixture f({Itv(0, 1), Itv(0, 2), Itv(0, 3)}, VariableOrder::INPUT_ORDER);

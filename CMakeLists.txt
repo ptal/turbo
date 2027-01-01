@@ -66,7 +66,7 @@ endif()
 
 add_executable(turbo src/turbo.cpp src/config.cpp)
 
-# cpu3 searches with std::thread; the unit tests of the state those threads share link it too.
+# `-arch cpu` searches with std::thread; the unit tests of the state those threads share link it too.
 find_package(Threads REQUIRED)
 
 target_include_directories(turbo PRIVATE include)
@@ -82,7 +82,7 @@ target_compile_options(turbo PRIVATE
     "$<$<AND:$<BOOL:${WITH_ASAN}>,$<COMPILE_LANGUAGE:CXX>>:-fsanitize=address>"
     "$<$<AND:$<BOOL:${WITH_ASAN}>,$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:Clang>>:-fsanitize=address>"
     "$<$<AND:$<BOOL:${WITH_ASAN}>,$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:NVIDIA>>:SHELL:--compiler-options -fsanitize=address>"
-    # Thread Sanitizer, for the cpu3 search threads. Mutually exclusive with WITH_ASAN, checked below.
+    # Thread Sanitizer, for the search threads of `-arch cpu`. Mutually exclusive with WITH_ASAN, checked below.
     "$<$<AND:$<BOOL:${WITH_TSAN}>,$<COMPILE_LANGUAGE:CXX>>:-fsanitize=thread>"
     "$<$<AND:$<BOOL:${WITH_TSAN}>,$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:NVIDIA>>:SHELL:--compiler-options -fsanitize=thread>"
 )

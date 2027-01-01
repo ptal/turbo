@@ -1248,9 +1248,9 @@ void solve(CP<Itv>& cp, const std::chrono::steady_clock::time_point& start) {
   finalize_stats(cp, start, num_workers, num_subproblems);
   cp.print_final_solution();
   // Before print_mzn_statistics, which ends the block of statistics.
-  cp.stats.print_stat("cpu3_claims_lost", G.claims_lost.load());
-  cp.stats.print_stat("cpu3_dives_skipped", G.dives_skipped.load());
-  cp.stats.print_stat("cpu3_claim_overflow", G.claim_overflow.load());
+  cp.stats.print_stat("cpu_claims_lost", G.claims_lost.load());
+  cp.stats.print_stat("cpu_dives_skipped", G.dives_skipped.load());
+  cp.stats.print_stat("cpu_claim_overflow", G.claim_overflow.load());
   cp.print_mzn_statistics();
 }
 
