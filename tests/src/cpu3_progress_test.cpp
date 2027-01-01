@@ -140,6 +140,37 @@ TEST(SharedProgress, PublishBoundKeepsTheBestUnderContention) {
   }
 }
 
+// The universe is selected per instance, so the shared bound has to be right in each of them.
+template <class Itv>
+class SharedBound : public ::testing::Test {};
+using Universes = ::testing::Types<Itv32Bounded, Itv32Inf, Itv64Inf>;
+TYPED_TEST_SUITE(SharedBound, Universes);
+
+// The worst objective value representable must not be taken for `no_bound`, which would leave the
+// bound unpublished. The best one must be stored without truncation, and looking for a strictly
+// better solution from there (`bound - 1`, as solve_subproblem does) must fail, not wrap around.
+TYPED_TEST(SharedBound, ExtremeObjectiveValues) {
+  using value_t = cpu3::value_t<TypeParam>;
+  constexpr value_t worst = battery::limits<value_t>::inf() - value_t{1};
+  constexpr value_t best = -worst;
+  cpu3::SharedProgress<TypeParam> G(2);
+  auto strictly_better = [&](value_t bound) {
+    TypeParam objective(best, worst);
+    objective.meet(TypeParam(TypeParam::lb_type::top(), typename TypeParam::ub_type(bound - value_t{1})));
+    return objective;
+  };
+
+  EXPECT_TRUE(G.publish_bound(worst));
+  EXPECT_NE(G.global_best_bound.load(), cpu3::SharedProgress<TypeParam>::no_bound);
+  EXPECT_FALSE(G.publish_bound(worst)) << "a tie is not an improvement";
+  EXPECT_FALSE(strictly_better(G.global_best_bound.load()).is_bot());
+
+  EXPECT_TRUE(G.publish_bound(best));
+  EXPECT_EQ(G.global_best_bound.load(), best);
+  EXPECT_FALSE(G.publish_bound(worst));
+  EXPECT_TRUE(strictly_better(G.global_best_bound.load()).is_bot());
+}
+
 // Thread `t` targets t, t+8, t+16, ...: the eight threads interleave, so each one regularly
 // raises to a target another thread has already passed (the no-op path) and regularly raises
 // past every other thread (the winning path). The counter is read after every single raise,
