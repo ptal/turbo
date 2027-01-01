@@ -93,7 +93,6 @@ endif()
 target_compile_options(turbo PRIVATE "$<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:NVIDIA>>:-lineinfo>")
 
 target_compile_definitions(turbo PRIVATE CUDA_THREADS_PER_BLOCK=256)
-target_compile_definitions(turbo PRIVATE TURBO_ITV_BITS=32)
 
 if(TURBO_NO_ENTAILED_PROP_REMOVAL)
   target_compile_definitions(turbo PRIVATE TURBO_NO_ENTAILED_PROP_REMOVAL)
@@ -150,8 +149,8 @@ if(TURBO_BUILD_TESTS)
     cmake_path(GET file STEM test_name)
     add_executable(${test_name} ${file})
     target_include_directories(${test_name} PRIVATE include tests/include)
+    target_compile_definitions(${test_name} PRIVATE CUDA_THREADS_PER_BLOCK=256) # Used in config.hpp.
     target_link_libraries(${test_name} lala_parsing lala_pc gtest_main Threads::Threads)
-    target_compile_definitions(${test_name} PRIVATE TURBO_ITV_BITS=32)
     # WITH_TSAN has to reach the test binaries too; plain if() since these are always host C++.
     if(WITH_TSAN)
       target_compile_options(${test_name} PRIVATE -fsanitize=thread)

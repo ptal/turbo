@@ -24,6 +24,8 @@
 
 #include "cpu_solving.hpp"
 
+using Itv = Itv64Inf;
+
 namespace {
 
 /** Two workers on `minimize obj` with obj in 0..10, printing intermediate solutions. */
@@ -31,9 +33,9 @@ struct TwoWorkers {
   std::string path;
   Configuration<battery::standard_allocator> config;
   std::unique_ptr<CP<Itv>> cp;
-  std::unique_ptr<cpu3::SharedProblem> P;
-  cpu3::SharedProgress G;
-  std::unique_ptr<cpu3::WorkerSlot> a, b;
+  std::unique_ptr<cpu3::SharedProblem<Itv>> P;
+  cpu3::SharedProgress<Itv> G;
+  std::unique_ptr<cpu3::WorkerSlot<Itv>> a, b;
   std::chrono::steady_clock::time_point start;
 
   TwoWorkers(): G(2), start(std::chrono::steady_clock::now()) {
@@ -45,16 +47,16 @@ struct TwoWorkers {
     config.print_intermediate_solutions = true;
     cp = std::make_unique<CP<Itv>>(config);
     cp->preprocess();
-    P = std::make_unique<cpu3::SharedProblem>(*cp->iprop, cp->store->vars(), cp->strategies,
+    P = std::make_unique<cpu3::SharedProblem<Itv>>(*cp->iprop, cp->store->vars(), cp->strategies,
                                               false, cp->minimize_obj_var.vid());
-    a = std::make_unique<cpu3::WorkerSlot>(*P, *cp, 0);
-    b = std::make_unique<cpu3::WorkerSlot>(*P, *cp, 1);
+    a = std::make_unique<cpu3::WorkerSlot<Itv>>(*P, *cp, 0);
+    b = std::make_unique<cpu3::WorkerSlot<Itv>>(*P, *cp, 1);
   }
 
   ~TwoWorkers() { std::remove(path.c_str()); }
 
   /** Let `slot`'s worker reach a solution whose objective is `v`. */
-  void find(cpu3::WorkerSlot& slot, int v) {
+  void find(cpu3::WorkerSlot<Itv>& slot, int v) {
     slot.store->embed(P->obj_vid, Itv(v));
     cpu3::record_solution(*P, slot.worker, G, *cp, start);
   }

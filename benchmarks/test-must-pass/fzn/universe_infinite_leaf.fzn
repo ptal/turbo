@@ -1,0 +1,6 @@
+% If `b > 23372`, then `z` is larger than 2^63: its upper bound stays infinite, and the solver must backtrack although no domain can be split.
+% universe: pir_itv64_z
+var 0..24000: b :: output_var;
+var 0..1000000000000000000000000000000: z :: output_var;
+constraint int_lin_eq([1000000000000, -1], [b, z], -9200000000000000000);
+solve :: int_search([b], input_order, indomain_split, complete) maximize z;

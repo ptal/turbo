@@ -9,6 +9,10 @@ simplify_flag=( "" "-disable_simplify" )
 # architectures=( "cpu" "barebones" )
 architectures=( "barebones" )
 
+# The solver, and additional options (e.g., `TURBO_FLAGS="-universe inf64" ./test_turbo.sh`).
+TURBO=${TURBO:-./build/gpu-release-local/turbo}
+read -ra TURBO_FLAGS <<< "${TURBO_FLAGS:-}"
+
 # Instances with their expected bound.
 CSV="benchmarks/test-must-pass.csv"
 # Instances that are not well-formed.
@@ -29,13 +33,17 @@ while read -r line; do
 
     # echo "=== Problem: $problem_path (expected bound: $expected) ==="
     mismatch=0
+    # A file can give the universe selected for the solving on a line `% universe: <abstract domain>`.
+    # It is only checked with the default options.
+    universe=$(grep -m1 -oP '^% universe: \K.*' "$problem_path" || :)
 
     for var_order in "${eps_var_orders[@]}"; do
     for value_order in "${eps_value_orders[@]}"; do
     for simplify in "${simplify_flag[@]}"; do
     for arch in "${architectures[@]}"; do
       cmd=(
-        ./build/gpu-release-local/turbo
+        "$TURBO"
+        "${TURBO_FLAGS[@]}"
         -eps_var_order "$var_order"
         -eps_value_order "$value_order"
         -arch $arch
@@ -69,6 +77,11 @@ while read -r line; do
           status="✔"
       fi
 
+      if [[ -n "$universe" && -z "$simplify" && ${#TURBO_FLAGS[@]} -eq 0 ]] && ! grep -qF "%%%mzn-stat: abstract_domain=\"$universe\"" <<< "$out"; then
+          status="✗ [wrong universe, expected=$universe]"
+          mismatch=1
+      fi
+
       status="$status [${problem_name}]"
 
       # tack on the time
@@ -96,7 +109,7 @@ while read -r line; do
     problem_path=$(echo "$line" | cut -d ',' -f 1 | xargs)
     problem_name=$(basename "$problem_path")
     expected=$(grep -m1 -oP '^% expect: \K.*' "$problem_path" || :)
-    cmd=( ./build/gpu-release-local/turbo -arch barebones -t 10000 "$problem_path" )
+    cmd=( "$TURBO" -arch barebones -t 10000 "$problem_path" )
     out=$("${cmd[@]}" < /dev/null 2>&1)
     if ! grep -qF "% The input formula is not well-formed." <<< "$out"; then
         echo "✗ [accepted, expected ill-formed] [${problem_name}] (${cmd[@]})"

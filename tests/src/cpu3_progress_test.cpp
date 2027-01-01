@@ -29,6 +29,8 @@
 
 namespace {
 
+using Itv = Itv64Inf;
+
 constexpr size_t num_threads = 8;
 
 /** Releases every thread at the same instant, so that the contended operation really is
@@ -70,7 +72,7 @@ size_t total(const std::vector<size_t>& per_thread) {
 // workers and the queue hands out `num_threads` .. `num_subproblems - 1`.
 TEST(SharedProgress, TakeNextHandsOutEachIndexExactlyOnce) {
   constexpr size_t num_subproblems = 10000;
-  cpu3::SharedProgress G(num_threads);
+  cpu3::SharedProgress<Itv> G(num_threads);
   std::vector<std::vector<size_t>> taken(num_threads);
   run_contended([&](size_t t) {
     for(;;) {
@@ -107,14 +109,14 @@ TEST(SharedProgress, TakeNextHandsOutEachIndexExactlyOnce) {
 // overlapping read-modify-writes over the run.
 TEST(SharedProgress, PublishBoundKeepsTheBestUnderContention) {
   constexpr size_t iterations = 2000;
-  constexpr cpu3::value_t base = 1000000;
-  cpu3::SharedProgress G(num_threads);
-  std::vector<cpu3::value_t> best_improvement(num_threads, cpu3::SharedProgress::no_bound);
+  constexpr cpu3::value_t<Itv> base = 1000000;
+  cpu3::SharedProgress<Itv> G(num_threads);
+  std::vector<cpu3::value_t<Itv>> best_improvement(num_threads, cpu3::SharedProgress<Itv>::no_bound);
   std::vector<size_t> regressions(num_threads, 0);
   run_contended([&](size_t t) {
-    cpu3::value_t tightest_seen = cpu3::SharedProgress::no_bound;
+    cpu3::value_t<Itv> tightest_seen = cpu3::SharedProgress<Itv>::no_bound;
     for(size_t i = 0; i < iterations; ++i) {
-      const cpu3::value_t v = base - static_cast<cpu3::value_t>(i * num_threads + t);
+      const cpu3::value_t<Itv> v = base - static_cast<cpu3::value_t<Itv>>(i * num_threads + t);
       if(G.publish_bound(v)) {
         best_improvement[t] = std::min(best_improvement[t], v);
         tightest_seen = std::min(tightest_seen, v);
@@ -122,15 +124,15 @@ TEST(SharedProgress, PublishBoundKeepsTheBestUnderContention) {
       // The shared bound only ever tightens, so no thread can observe it looser than the
       // tightest value it has already published or read. A read-modify-write that is not
       // atomic drops a better bound, and that shows up here as the bound moving back up.
-      const cpu3::value_t now = G.global_best_bound.load();
+      const cpu3::value_t<Itv> now = G.global_best_bound.load();
       if(now > tightest_seen) { ++regressions[t]; }
       else { tightest_seen = now; }
     }
   });
 
   EXPECT_EQ(total(regressions), size_t{0});
-  const cpu3::value_t global_min =
-    base - static_cast<cpu3::value_t>(iterations * num_threads - 1);
+  const cpu3::value_t<Itv> global_min =
+    base - static_cast<cpu3::value_t<Itv>>(iterations * num_threads - 1);
   EXPECT_EQ(G.global_best_bound.load(), global_min);
   // No improvement that publish_bound reported was lost afterwards.
   for(size_t t = 0; t < num_threads; ++t) {
@@ -144,7 +146,7 @@ TEST(SharedProgress, PublishBoundKeepsTheBestUnderContention) {
 // so a transient regression is caught and not just a wrong final value.
 TEST(SharedProgress, RaiseNextSubproblemIsMonotone) {
   constexpr size_t raises = 2000;
-  cpu3::SharedProgress G(num_threads);
+  cpu3::SharedProgress<Itv> G(num_threads);
   std::vector<size_t> regressions(num_threads, 0);
   std::vector<size_t> below_target(num_threads, 0);
   run_contended([&](size_t t) {
@@ -172,7 +174,7 @@ TEST(SharedProgress, RaiseNextSubproblemIsMonotone) {
 TEST(SharedProgress, CountSolutionReachesTheLimitExactlyOnce) {
   constexpr size_t calls_per_thread = 100;
   constexpr size_t limit = num_threads * calls_per_thread / 2;
-  cpu3::SharedProgress G(num_threads);
+  cpu3::SharedProgress<Itv> G(num_threads);
   std::vector<size_t> reached(num_threads, 0);
   std::vector<size_t> placed(num_threads, 0);
   run_contended([&](size_t t) {
@@ -205,7 +207,7 @@ TEST(SharedProgress, CountSolutionReachesTheLimitExactlyOnce) {
 // moves the guard.
 TEST(SharedProgress, CountSolutionWithoutALimitNeverStops) {
   constexpr size_t calls_per_thread = 100;
-  cpu3::SharedProgress G(num_threads);
+  cpu3::SharedProgress<Itv> G(num_threads);
   std::vector<size_t> unplaced(num_threads, 0);
   std::vector<size_t> placed(num_threads, 0);
   run_contended([&](size_t t) {
@@ -224,16 +226,16 @@ TEST(SharedProgress, ClaimWordRoundTripsAtTheMaximumPower) {
   // -sub 30 is the maximum (cpu_solving.hpp:87): L needs 30 bits, r needs 5.
   for(auto [L, r] : {std::pair<size_t,int>{0, 30}, {(size_t{1} << 30) - 32, 5}, {8, 2}}) {
     size_t gotL = 0, gotT = 0;
-    cpu3::SharedProgress::unpack_claim(cpu3::SharedProgress::pack_claim(L, r), gotL, gotT);
+    cpu3::SharedProgress<Itv>::unpack_claim(cpu3::SharedProgress<Itv>::pack_claim(L, r), gotL, gotT);
     EXPECT_EQ(gotL, L);
     EXPECT_EQ(gotT, L + (size_t{1} << r));
   }
-  EXPECT_NE(cpu3::SharedProgress::pack_claim(0, 1), cpu3::SharedProgress::NO_CLAIM);
+  EXPECT_NE(cpu3::SharedProgress<Itv>::pack_claim(0, 1), cpu3::SharedProgress<Itv>::NO_CLAIM);
 }
 
 TEST(SharedProgress, ClaimSettledSucceedsExactlyOnce) {
   // Eight threads racing for ONE subtree. Exactly one licence to report may be issued.
-  cpu3::SharedProgress G(num_threads);
+  cpu3::SharedProgress<Itv> G(num_threads);
   std::vector<size_t> won(num_threads, 0);
   run_contended([&](size_t t) { if(G.claim_settled(8, 2)) { ++won[t]; } });
   EXPECT_EQ(total(won), size_t{1});
@@ -242,7 +244,7 @@ TEST(SharedProgress, ClaimSettledSucceedsExactlyOnce) {
 
 TEST(SharedProgress, ClaimSettledAllowsDisjointSubtrees) {
   // Eight threads, eight DIFFERENT subtrees: every one must be granted.
-  cpu3::SharedProgress G(num_threads);
+  cpu3::SharedProgress<Itv> G(num_threads);
   std::vector<size_t> won(num_threads, 0);
   run_contended([&](size_t t) { if(G.claim_settled(t * 4, 2)) { ++won[t]; } });
   EXPECT_EQ(total(won), num_threads);
@@ -250,7 +252,7 @@ TEST(SharedProgress, ClaimSettledAllowsDisjointSubtrees) {
 }
 
 TEST(SharedProgress, IsClaimedUsesContainmentNotEquality) {
-  cpu3::SharedProgress G(num_threads);
+  cpu3::SharedProgress<Itv> G(num_threads);
   ASSERT_TRUE(G.claim_settled(8, 2));              // [8, 12)
   EXPECT_FALSE(G.is_claimed(7));
   EXPECT_TRUE(G.is_claimed(8));
@@ -260,7 +262,7 @@ TEST(SharedProgress, IsClaimedUsesContainmentNotEquality) {
 
 TEST(SharedProgress, RetirementNeverDropsAnOccupiedClaim) {
   // One worker parks on an index inside [8,12); that claim must survive every later insert.
-  cpu3::SharedProgress G(num_threads);
+  cpu3::SharedProgress<Itv> G(num_threads);
   ASSERT_TRUE(G.claim_settled(8, 2));
   G.current_idx_for_test(0, 9);
   for(size_t i = 0; i < 10 * num_threads; ++i) { G.claim_settled(100 + i * 4, 2); }
@@ -279,7 +281,7 @@ TEST(SharedProgress, ClaimTableReusesSlotsInSteadyState) {
   // slots 3..7 are never written. So "the table rotates its slots" is exercised at a rotation
   // width of one. Deliberately not restructured -- the retirement rule, which is what this test
   // is for, is the same rule whichever slot it fires on.
-  cpu3::SharedProgress G(num_threads);
+  cpu3::SharedProgress<Itv> G(num_threads);
   constexpr size_t claims = 10 * num_threads;
   size_t granted = 0;
   for(size_t i = 0; i < claims; ++i) { if(G.claim_settled(i * 4, 2)) { ++granted; } }
@@ -301,7 +303,7 @@ TEST(SharedProgress, TakeAndPublishAreAtomicAgainstRetire) {
   // Eight threads alternate taking indices and claiming the subtree their index falls in. If a
   // take could publish its index late, a live claim would look
   // retirable, get overwritten, and be granted a second time.
-  cpu3::SharedProgress G(num_threads);
+  cpu3::SharedProgress<Itv> G(num_threads);
   // The L of every grant, not just how many: a count is what let this test pass the defect it
   // exists to catch. Each thread appends to its own vector and the main thread pools them after
   // the join, as everywhere else in this file.
@@ -341,7 +343,7 @@ TEST(SharedProgress, ClaimOverflowStillGrantsTheClaim) {
   // Fill every slot with a claim that a worker is parked inside, so nothing is free or
   // retirable. The next claim has nowhere to go; it must still be granted (a duplicate report is
   // today's behaviour, a lost solution would be new) and the overflow must be counted.
-  cpu3::SharedProgress G(num_threads);
+  cpu3::SharedProgress<Itv> G(num_threads);
   for(size_t w = 0; w < num_threads; ++w) {
     ASSERT_TRUE(G.claim_settled(100 + w * 4, 2));
     G.current_idx_for_test(w, 100 + w * 4);

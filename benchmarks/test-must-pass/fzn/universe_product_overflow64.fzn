@@ -1,0 +1,7 @@
+% The product `y * z` can be larger than 2^63 (3037000500^2 = 9223372037000250000).
+% universe: pir_itv64_z
+var 3037000490..3037000500: y :: output_var;
+var 3037000490..3037000500: z :: output_var;
+var 0..9223372036854775806: x :: output_var;
+constraint int_times(y, z, x);
+solve maximize x;

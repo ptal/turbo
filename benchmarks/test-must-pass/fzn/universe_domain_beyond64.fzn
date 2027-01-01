@@ -1,0 +1,15 @@
+% The bounds of `u` are not representable in 64 bits: they are infinite, and `u` is unbounded at the root node.
+% universe: pir_itv64_z
+var -1000000000000000000000000000000..1000000000000000000000000000000: u :: output_var;
+var bool: b1 :: output_var;
+var bool: b2 :: output_var;
+var 0..1: i1;
+var 0..1: i2;
+var 0..10: obj :: output_var;
+constraint int_eq_reif(u, 5, b1);
+constraint int_eq_reif(u, 6000000000, b2);
+constraint bool2int(b1, i1);
+constraint bool2int(b2, i2);
+constraint int_lin_le([-1, -1], [i1, i2], -1);
+constraint int_lin_eq([3, 2, -1], [i1, i2, obj], 0);
+solve minimize obj;

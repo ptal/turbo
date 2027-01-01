@@ -18,27 +18,29 @@
 
 using namespace cpu3;
 
+using Itv = Itv64Inf;
+
 namespace {
 
 /** Hand-built solver state: a store of `doms.size()` variables, a propagator shell with zero
  *  bytecodes, and one strategy with an EMPTY variable list (= every variable). SharedProblem
  *  and Worker are neither copyable nor movable, so the fixture owns everything in place. */
 struct Fixture {
-  BasicAlloc basic_alloc;
-  typename CPT::store_allocator_type store_alloc;
-  typename CPT::prop_allocator_type prop_alloc;
-  battery::shared_ptr<IStore, typename CPT::store_allocator_type> store;
-  battery::shared_ptr<IProp, typename CPT::prop_allocator_type> iprop;
-  StrategiesType strategies;
-  LIStore best;
-  SharedProblem P;
-  Worker W;
+  BasicAlloc<Itv> basic_alloc;
+  typename CP<Itv>::store_allocator_type store_alloc;
+  typename CP<Itv>::prop_allocator_type prop_alloc;
+  battery::shared_ptr<IStore<Itv>, typename CP<Itv>::store_allocator_type> store;
+  battery::shared_ptr<IProp<Itv>, typename CP<Itv>::prop_allocator_type> iprop;
+  StrategiesType<Itv> strategies;
+  LIStore<Itv> best;
+  SharedProblem<Itv> P;
+  Worker<Itv> W;
 
   Fixture(const std::vector<Itv>& doms, VariableOrder order)
    : basic_alloc(), store_alloc(), prop_alloc()
-   , store(battery::allocate_shared<IStore, typename CPT::store_allocator_type>(
+   , store(battery::allocate_shared<IStore<Itv>, typename CP<Itv>::store_allocator_type>(
        store_alloc, static_cast<int>(doms.size()), store_alloc))
-   , iprop(battery::allocate_shared<IProp, typename CPT::prop_allocator_type>(
+   , iprop(battery::allocate_shared<IProp<Itv>, typename CP<Itv>::prop_allocator_type>(
        prop_alloc, store, prop_alloc))
    , strategies(make_strategies(order))
    , best(static_cast<int>(doms.size()), basic_alloc)
@@ -50,12 +52,12 @@ struct Fixture {
     }
   }
 
-  static StrategiesType make_strategies(VariableOrder order) {
+  static StrategiesType<Itv> make_strategies(VariableOrder order) {
     // Parentheses, not braces: braces select the initializer_list constructor and leave a
     // stray default (INPUT_ORDER) strategy at index 0 in front of the one pushed below.
-    StrategiesType s(BasicAlloc{});
-    battery::vector<lala::AVar, BasicAlloc> no_vars(BasicAlloc{});
-    s.push_back(StrategyType<BasicAlloc>(order, ValueOrder::MIN, std::move(no_vars)));
+    StrategiesType<Itv> s(BasicAlloc<Itv>{});
+    battery::vector<lala::AVar, BasicAlloc<Itv>> no_vars(BasicAlloc<Itv>{});
+    s.push_back(StrategyType<BasicAlloc<Itv>>(order, ValueOrder::MIN, std::move(no_vars)));
     return s;
   }
 };
