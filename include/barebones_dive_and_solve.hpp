@@ -495,7 +495,7 @@ UniverseKind choose_universe(const CP<Itv64Inf>& cp) {
     return selection.kind;
   }
   std::string reason = dispatch_universe(cp.config.universe,
-    [&]<class Itv>(std::type_identity<Itv>) { return why_unsound<Itv>(*cp.store, *cp.iprop); });
+    [&]<class Itv>() { return why_unsound<Itv>(*cp.store, *cp.iprop); });
   if(!reason.empty()) {
     printf("%% ERROR: The universe `-universe %s` is not safe for this instance, because %s. Use `-universe %s` or `-universe auto`.\n",
       name_of_universe(cp.config.universe), reason.c_str(), name_of_universe(selection.kind));
@@ -519,7 +519,7 @@ void barebones_dive_and_solve(const Configuration<battery::standard_allocator>& 
     cp.print_mzn_statistics();
     return;
   }
-  dispatch_universe(choose_universe(cp), [&]<class Itv>(std::type_identity<Itv>) { solve<Itv>(cp, start); });
+  dispatch_universe(choose_universe(cp), [&]<class Itv>() { solve<Itv>(cp, start); });
 }
 
 /** Solve the preprocessed problem `cp` on the GPU, where the domains of the variables are converted to `Itv`. */

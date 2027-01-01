@@ -58,16 +58,16 @@ using Itv64Inf = lala::ZInterval<long long int, lala::InfinityArithmetic<long lo
 using ItvFloatBounded = lala::ZInterval<float, lala::BoundedArithmetic<float>>;
 using ItvFloatInf = lala::ZInterval<float, lala::InfinityArithmetic<float>>;
 
-/** Call `f(std::type_identity<Itv>{})` where `Itv` is the type of the intervals of the universe `kind`. */
+/** Call `f.template operator()<Itv>()` where `Itv` is the type of the intervals of the universe `kind`. */
 template <class F>
 auto dispatch_universe(UniverseKind kind, F&& f) {
   switch(kind) {
-    case UniverseKind::B16: return f(std::type_identity<Itv16Bounded>{});
-    case UniverseKind::B32: return f(std::type_identity<Itv32Bounded>{});
-    case UniverseKind::INF32: return f(std::type_identity<Itv32Inf>{});
-    case UniverseKind::BFLOAT: return f(std::type_identity<ItvFloatBounded>{});
-    case UniverseKind::INFFLOAT: return f(std::type_identity<ItvFloatInf>{});
-    default: assert(kind == UniverseKind::INF64); return f(std::type_identity<Itv64Inf>{});
+    case UniverseKind::B16: return f.template operator()<Itv16Bounded>();
+    case UniverseKind::B32: return f.template operator()<Itv32Bounded>();
+    case UniverseKind::INF32: return f.template operator()<Itv32Inf>();
+    case UniverseKind::BFLOAT: return f.template operator()<ItvFloatBounded>();
+    case UniverseKind::INFFLOAT: return f.template operator()<ItvFloatInf>();
+    default: assert(kind == UniverseKind::INF64); return f.template operator()<Itv64Inf>();
   }
 }
 
@@ -165,7 +165,7 @@ template <class Store, class IProp>
 UniverseSelection select_universe(const Store& store, const IProp& iprop) {
   UniverseSelection selection{UniverseKind::INF64, ""};
   for(UniverseKind kind : {UniverseKind::BFLOAT, UniverseKind::B32, UniverseKind::INFFLOAT, UniverseKind::INF32, UniverseKind::INF64}) {
-    std::string reason = dispatch_universe(kind, [&]<class Itv>(std::type_identity<Itv>) { return why_unsound<Itv>(store, iprop); });
+    std::string reason = dispatch_universe(kind, [&]<class Itv>() { return why_unsound<Itv>(store, iprop); });
     if(reason.empty()) {
       selection.kind = kind;
       break;
