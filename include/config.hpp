@@ -79,7 +79,6 @@ struct Configuration {
   size_t stack_kb;
   Arch arch;
   FixpointKind fixpoint;
-  size_t wac1_threshold;
   UniverseKind universe;
   size_t seed;
   battery::string<allocator_type> dump_preprocessed_tcn;
@@ -120,7 +119,6 @@ struct Configuration {
         FixpointKind::AC1
       #endif
     ),
-    wac1_threshold(0),
     universe(UniverseKind::AUTO),
     seed(0),
     dump_preprocessed_tcn(alloc),
@@ -154,7 +152,6 @@ struct Configuration {
     stack_kb(other.stack_kb),
     arch(other.arch),
     fixpoint(other.fixpoint),
-    wac1_threshold(other.wac1_threshold),
     universe(other.universe),
     seed(other.seed),
     dump_preprocessed_tcn(other.dump_preprocessed_tcn, alloc),
@@ -185,7 +182,6 @@ struct Configuration {
     stack_kb = other.stack_kb;
     arch = other.arch;
     fixpoint = other.fixpoint;
-    wac1_threshold = other.wac1_threshold;
     universe = other.universe;
     seed = other.seed;
     dump_preprocessed_tcn = other.dump_preprocessed_tcn;
@@ -216,9 +212,6 @@ struct Configuration {
     if(disable_simplify) { printf("-disable_simplify "); }
     if(disable_network_analysis) { printf("-disable_network_analysis "); }
     printf("-fp %s ", name_of_fixpoint(fixpoint));
-    if(fixpoint == FixpointKind::WAC1) {
-      printf("-wac1_threshold %" PRIu64 " ", wac1_threshold);
-    }
     printf("-universe %s ", name_of_universe(universe));
     if(dump_preprocessed_tcn.size() != 0) {
       printf("-dump_preprocessed_tcn %s ", dump_preprocessed_tcn.data());
@@ -273,9 +266,6 @@ struct Configuration {
     }
     // printf("%%%%%%mzn-stat: subproblems_power=\"%d\"\n", subproblems_power); // do not print because it must be printed before it is modified in barebones.
     printf("%%%%%%mzn-stat: subproblems_factor=%" PRIu64 "\n", subproblems_factor);
-    if(fixpoint == FixpointKind::WAC1) {
-      printf("%%%%%%mzn-stat: wac1_threshold=%" PRIu64 "\n", wac1_threshold);
-    }
     printf("%%%%%%mzn-stat: seed=%" PRIu64 "\n", seed);
     printf("%%%%%%mzn-stat: eps_var_order=\"%s\"\n", eps_var_order.data());
     printf("%%%%%%mzn-stat: eps_value_order=\"%s\"\n", eps_value_order.data());

@@ -9,7 +9,7 @@
 #include <algorithm>
 
 void usage_and_exit(const std::string& program_name) {
-  std::cout << "usage: " << program_name << " [-t 2000] [-a] [-n 10] [-i] [-f] [-s] [-v] [-p <i>] [-arch <barebones|cpu>] [-p 48] [-or 48] [-sub 12] [-stack 100] [-fp <ac1|wac1>] [-wac1_threshold 0] [-dump_preprocessed_tcn path.tcn] [-eps_var_order <input_order|first_fail|anti_first_fail|smallest|largest>] [-eps_value_order <min|max|split|reverse_split>] [-seed 0] [-network_analysis] [-cutnodes 0] [-maxdepth 10000] [-disable_simplify] [-globalmem] [-universe <auto|b32|inf32|inf64>] [-version 1.0.0] [xcsp3instance.xml | fzninstance.fzn | instance.tcn]" << std::endl;
+  std::cout << "usage: " << program_name << " [-t 2000] [-a] [-n 10] [-i] [-f] [-s] [-v] [-p <i>] [-arch <barebones|cpu>] [-p 48] [-or 48] [-sub 12] [-stack 100] [-fp <ac1|wac1>] [-dump_preprocessed_tcn path.tcn] [-eps_var_order <input_order|first_fail|anti_first_fail|smallest|largest>] [-eps_value_order <min|max|split|reverse_split>] [-seed 0] [-network_analysis] [-cutnodes 0] [-maxdepth 10000] [-disable_simplify] [-globalmem] [-universe <auto|b32|inf32|inf64>] [-version 1.0.0] [xcsp3instance.xml | fzninstance.fzn | instance.tcn]" << std::endl;
   std::cout << "\t-t 2000: Run the solver with a timeout of 2000 milliseconds." << std::endl;
   std::cout << "\t-timeout 2000: Same as -t, but if both -t and -timeout are specified, -timeout overrides -t." << std::endl;
   std::cout << "\t-a: Instructs the solver to report all solutions in the case of satisfaction problems, or print intermediate solutions of increasing quality in the case of optimisation problems." << std::endl;
@@ -23,8 +23,7 @@ void usage_and_exit(const std::string& program_name) {
   std::cout << "\t-arch <barebones|cpu>: Choose the architecture on which the problem will be solved: `cpu` is the sequential CPU architecture, `barebones` is the GPU architecture and requires a CUDA compiler (default: cpu on CPU builds, barebones on GPU builds)." << std::endl;
   std::cout << "\t-fp <ac1|wac1>: Choose the fixpoint strategy (default: ac1 on CPU, wac1 on GPU):" << std::endl;
   std::cout << "\t\t ac1: All propagators are executed in parallel at each iteration." << std::endl;
-  std::cout << "\t\t wac1: Behave as ac1 when the number of active propagators is less than wac1_threshold. Otherwise,  each warp must reach a local fixpoint before executing the next 32 propagators." << std::endl;
-  std::cout << "\t-wac1_threshold 4096: Threshold below which we select AC1 instead of WAC1 (default: 0)." << std::endl;
+  std::cout << "\t\t wac1: Each warp must reach a local fixpoint before executing the next 32 propagators." << std::endl;
   std::cout << "\t-dump_preprocessed_tcn path.tcn: Dump the preprocessed ternary constraint network in the TCN text format (see doc/tcn_parsing.md in lala-parsing)." << std::endl;
   std::cout << "\t-or 48: Run the subproblems on 48 streaming multiprocessors (SMs) (only for GPU architecture). Default: -or 0 for automatic selection of the number of SMs." << std::endl;
   std::cout << "\t-sub 12: Create 2^12 subproblems to be solved in turns by the blocks (embarrasingly parallel search). The special value `-1` leaves Turbo to decide on the number of subproblems (at least 30 * number of blocks). Default: -sub -1." << std::endl;
@@ -197,7 +196,6 @@ Configuration<battery::standard_allocator> parse_args(int argc, char** argv) {
       exit(EXIT_FAILURE);
     }
   }
-  input.read_size_t("-wac1_threshold", config.wac1_threshold);
   std::string universe;
   if(input.read_string("-universe", universe)) {
     if(universe == "auto") { config.universe = UniverseKind::AUTO; }

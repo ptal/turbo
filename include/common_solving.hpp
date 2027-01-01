@@ -592,12 +592,12 @@ public:
     GaussSeidelIteration fp_engine;
     /** We apply several preprocessing steps until we reach a fixpoint. */
     while(!iprop->is_bot() && has_changed) {
-      has_changed = false;
       preprocessing_stats.prepare_next_iteration();
-      fp_engine.fixpoint(iprop->num_deductions(),
-        [&](size_t i) { return iprop->deduce(i); },
-        [&](){ return iprop->is_bot(); },
-        has_changed);
+      int iterations = fp_engine.fixpoint(iprop->num_deductions(),
+        [&](int i) { return iprop->deduce(i); },
+        [&](){ return iprop->is_bot(); });
+      // If bottom is reached in the first iteration, the fixpoint stops after one iteration although something changed.
+      has_changed = iterations > 1 || iprop->is_bot();
       if(has_changed) {
         simplifier->meet_equivalence_classes();
       }
@@ -686,14 +686,6 @@ public:
     }
   }
 
-  const char* name_of_entailed_removal() const {
-    #ifdef TURBO_NO_ENTAILED_PROP_REMOVAL
-      return "deactivated";
-    #else
-      return "by_indexes_scan";
-    #endif
-  }
-
   void preprocess() {
     auto start = stats.start_timer_host();
     Arena arena(basic_allocator);
@@ -702,7 +694,6 @@ public:
         analyze_cn(arena);
     }
     stats.print_stat("preprocessing_abstract_domain", name_of_abstract_domain<universe_type>());
-    stats.print_stat("entailed_prop_removal", name_of_entailed_removal());
     auto max_var = find_maximize_var(arena);
     if(max_var.has_value()) {
       auto max_var_decl = find_existential_of(arena, max_var.value());

@@ -158,7 +158,7 @@ struct BlockData {
 
   /** Allocate the data of the block, component by component, in the order of `MemComponent`.
    * During the probe, the memory of each component is measured as soon as all its data is allocated.
-   * The memory of the fixpoint engine is allocated and measured in the kernel.
+   * The pool of the fixpoint engine is measured in the kernel. It is empty, because the current engines do not need memory.
    */
   __device__ void allocate(UnifiedData<Itv>& unified_data, unsigned char* shared_mem) {
     if(threadIdx.x == 0) {
@@ -476,9 +476,9 @@ template <class Itv>
 __global__ void initialize_global_data(UnifiedData<Itv>*, bt::unique_ptr<GridData<Itv>, bt::global_allocator>*);
 template <class Itv>
 __global__ void gpu_barebones_solve(UnifiedData<Itv>*, GridData<Itv>*);
-template <class Itv, class FPEngine>
+template <class Itv>
 __device__ INLINE void propagate(UnifiedData<Itv>& unified_data, GridData<Itv>& grid_data, BlockData<Itv>& block_data,
-   FPEngine& fp_engine, bool& stop, bool& has_changed, bool& is_leaf_node);
+   bool& stop, bool& has_changed, bool& is_leaf_node);
 template <class Itv>
 __global__ void reduce_blocks(UnifiedData<Itv>*, GridData<Itv>*);
 template <class Itv>
@@ -744,23 +744,11 @@ __global__ void gpu_barebones_solve(UnifiedData<Itv>* unified_data, GridData<Itv
     printf("%% GPU kernel started, starting solving...\n");
   }
 
-  /** A. Initialization the block data and the fixpoint engine. */
+  /** A. Initialization the block data. */
 
   block_data.allocate(*unified_data, shared_mem);
   __syncthreads();
   IProp<Itv>& iprop = *block_data.iprop;
-#ifdef TURBO_NO_ENTAILED_PROP_REMOVAL
-  __shared__ BlockAsynchronousFixpointGPU<true> fp_engine;
-#else
-  using FPEngine = FixpointSubsetGPU<BlockAsynchronousFixpointGPU<true>, bt::pool_allocator, CUDA_THREADS_PER_BLOCK>;
-  __shared__ FPEngine fp_engine;
-  /** The shared memory is not initialized: we construct the fixpoint engine, so its arrays do not hold garbage allocators when they are initialized. */
-  if(threadIdx.x == 0) {
-    new(&fp_engine) FPEngine();
-  }
-  __syncthreads();
-  fp_engine.init(iprop.num_deductions(), block_data.pools[FIXPOINT]);
-#endif
   if(threadIdx.x == 0) {
     unified_data->mem_config.record(FIXPOINT, block_data.pools[FIXPOINT]);
   }
@@ -794,9 +782,6 @@ __global__ void gpu_barebones_solve(UnifiedData<Itv>* unified_data, GridData<Itv
     block_data.next_unassigned_var = 0;
     block_data.depth = 0;
     unified_data->root.store->copy_to(group, *block_data.store);
-#ifndef TURBO_NO_ENTAILED_PROP_REMOVAL
-    fp_engine.reset(iprop.num_deductions());
-#endif
     __syncthreads();
 
     // D. Dive into the search tree until we reach the target subproblem.
@@ -808,7 +793,7 @@ __global__ void gpu_barebones_solve(UnifiedData<Itv>* unified_data, GridData<Itv
     __syncthreads();
     while(remaining_depth > 0 && !is_leaf_node && !stop) {
       __syncthreads();
-      propagate(*unified_data, *grid_data, block_data, fp_engine, stop, has_changed, is_leaf_node);
+      propagate(*unified_data, *grid_data, block_data, stop, has_changed, is_leaf_node);
       __syncthreads();
       if(!is_leaf_node) {
         if(!block_data.split(has_changed, grid_data->search_strategies)) {
@@ -901,7 +886,7 @@ __global__ void gpu_barebones_solve(UnifiedData<Itv>* unified_data, GridData<Itv
         }
 
         // II. Propagate the current node.
-        propagate(*unified_data, *grid_data, block_data, fp_engine, stop, has_changed, is_leaf_node);
+        propagate(*unified_data, *grid_data, block_data, stop, has_changed, is_leaf_node);
         __syncthreads();
 
         // III. Branching
@@ -961,9 +946,6 @@ __global__ void gpu_barebones_solve(UnifiedData<Itv>* unified_data, GridData<Itv
             break;
           }
           // Restore from root by copying the store and re-applying all decisions from root to block_data.depth-1.
-#ifndef TURBO_NO_ENTAILED_PROP_REMOVAL
-          fp_engine.reset(iprop.num_deductions());
-#endif
           block_data.root_store->copy_to(group, *block_data.store);
           // __syncthreads();
           // if(threadIdx.x == 0) {
@@ -1038,19 +1020,14 @@ __global__ void gpu_barebones_solve(UnifiedData<Itv>* unified_data, GridData<Itv
         static_cast<uint64_t>(block_data.pools[c].used()), static_cast<uint64_t>(unified_data->mem_config.bytes[c]), component_name(c));
     }
   }
-#ifndef TURBO_NO_ENTAILED_PROP_REMOVAL
-  fp_engine.destroy();
-#endif
   block_data.deallocate_shared_data();
   __syncthreads();
 }
 
-template <class Itv, class FPEngine>
+template <class Itv>
 __device__ INLINE void propagate(UnifiedData<Itv>& unified_data, GridData<Itv>& grid_data, BlockData<Itv>& block_data,
-   FPEngine& fp_engine, bool& stop, bool& has_changed, bool& is_leaf_node)
+   bool& stop, bool& has_changed, bool& is_leaf_node)
 {
-  __shared__ int warp_iterations[CUDA_THREADS_PER_BLOCK/32];
-  warp_iterations[threadIdx.x / 32] = 0;
   auto& config = unified_data.root.config;
   IProp<Itv>& iprop = *block_data.iprop;
   auto group = cooperative_groups::this_thread_block();
@@ -1061,48 +1038,48 @@ __device__ INLINE void propagate(UnifiedData<Itv>& unified_data, GridData<Itv>& 
   }
 
   // II. Compute the fixpoint of the current node.
+  // The fixpoint engines do not synchronize on entry: the caller of `propagate` does it after modifying the store.
   int fp_iterations;
-#ifdef TURBO_NO_ENTAILED_PROP_REMOVAL
-  int num_active = iprop.num_deductions();
-#else
-  int num_active = fp_engine.num_active();
-#endif
+  int num_props = iprop.num_deductions();
+  auto is_bot = [&]() { return iprop.is_bot(); };
   switch(config.fixpoint) {
     case FixpointKind::AC1: {
-      fp_iterations = fp_engine.fixpoint(
-#ifdef TURBO_NO_ENTAILED_PROP_REMOVAL
-        iprop.num_deductions(),
-#endif
-        [&](int i){ return iprop.deduce(i); },
-        [&](){ return iprop.is_bot(); });
+      fp_iterations = BlockAsynchronousFixpointGPU{}.fixpoint(num_props,
+        [&](int i) { return iprop.deduce(i); },
+        is_bot);
       if(threadIdx.x == 0) {
-        block_data.stats.num_deductions += fp_iterations * num_active;
+        block_data.stats.num_deductions += fp_iterations * num_props;
       }
       break;
     }
     case FixpointKind::WAC1: {
-      if(num_active <= config.wac1_threshold) {
-        fp_iterations = fp_engine.fixpoint(
-#ifdef TURBO_NO_ENTAILED_PROP_REMOVAL
-        iprop.num_deductions(),
-#endif
-          [&](int i){ return iprop.deduce(i); },
-          [&](){ return iprop.is_bot(); });
-        if(threadIdx.x == 0) {
-          block_data.stats.num_deductions += fp_iterations * num_active;
-        }
+      /** The number of iterations of the local fixpoints of each warp.
+       * It is only written by the lane 0 of the warp, and read after the barrier ending the fixpoint. */
+      __shared__ int warp_iterations[CUDA_THREADS_PER_BLOCK/32];
+      const int warp = bt::WarpsOfBlock{}.rank();
+      const int lane = bt::ThisWarp{}.rank();
+      if(lane == 0) {
+        warp_iterations[warp] = 0;
       }
-      else {
-        fp_iterations = fp_engine.fixpoint(
-#ifdef TURBO_NO_ENTAILED_PROP_REMOVAL
-          iprop.num_deductions(),
-#endif
-          [&](int i){ return warp_fixpoint<CUDA_THREADS_PER_BLOCK>(iprop, i, warp_iterations); },
-          [&](){ return iprop.is_bot(); });
-        if(threadIdx.x == 0) {
-          for(int i = 0; i < CUDA_THREADS_PER_BLOCK/32; ++i) {
-            block_data.stats.num_deductions += warp_iterations[i] * 32;
+      /** Each warp computes the local fixpoint of a chunk of 32 propagators, one per lane. */
+      fp_iterations = FixpointEngine<bt::WarpsOfBlock>{}.fixpoint((num_props + 31) / 32,
+        [&](int chunk) {
+          int first = 32 * chunk;
+          // The bytecode is loaded once per local fixpoint.
+          // The last chunk might be incomplete: the extra lanes load the last bytecode, but they do not execute it.
+          auto bytecode = iprop.load_deduce(battery::min(first + lane, num_props - 1));
+          int iterations = WarpAsynchronousFixpointGPU{}.fixpoint(battery::min(32, num_props - first),
+            [&](int) { return iprop.deduce(bytecode) != 0; },
+            is_bot);
+          if(lane == 0) {
+            warp_iterations[warp] += iterations;
           }
+          return iterations > 1;
+        },
+        is_bot);
+      if(threadIdx.x == 0) {
+        for(int i = 0; i < CUDA_THREADS_PER_BLOCK/32; ++i) {
+          block_data.stats.num_deductions += warp_iterations[i] * 32;
         }
       }
       break;
@@ -1113,28 +1090,24 @@ __device__ INLINE void propagate(UnifiedData<Itv>& unified_data, GridData<Itv>& 
   // III. Analyze the result of propagation
 
   if(!iprop.is_bot()) {
-#ifdef TURBO_NO_ENTAILED_PROP_REMOVAL
+    /** We are on a solution node if all the propagators are entailed: `has_changed` is `true` if one of them is not. */
     if(threadIdx.x == 0) {
       has_changed = false;
     }
     __syncthreads();
-    for(int i = threadIdx.x; !has_changed && i < iprop.num_deductions(); i += blockDim.x) {
+    for(int i = threadIdx.x; !has_changed && i < num_props; i += blockDim.x) {
       if(!iprop.ask(i)) {
         has_changed = true;
       }
     }
     __syncthreads();
-    num_active = has_changed ? 1 : 0;
-#else
-    fp_engine.select([&](int i) { return !iprop.ask(i); });
-    num_active = fp_engine.num_active();
-#endif
+    bool all_entailed = !has_changed;
     TIMEPOINT(SELECT_FP_FUNCTIONS);
     /** Whenever we reach a solution node, we must have a bound better than the best bound of the local block.
      * Note that it doesn't mean the best bound of the block must be the best bound of the grid.
      * It is to prevent copying a store with a worst bound into `best_store`.
      */
-    if(num_active == 0) {
+    if(all_entailed) {
       is_leaf_node = true;
       if(block_data.best_bound.load() > block_data.store->project(grid_data.obj_var.vid()).lb().load()) {
         if(threadIdx.x == 0) {

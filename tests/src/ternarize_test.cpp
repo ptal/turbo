@@ -6,7 +6,6 @@
 #include "lala/vstore.hpp"
 #include "lala/simplifier.hpp"
 #include "lala/zinterval.hpp"
-#include "lala/fixpoint.hpp"
 #include "abstract_testing.hpp"
 #include <optional>
 #include <filesystem>
