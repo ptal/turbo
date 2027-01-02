@@ -945,7 +945,7 @@ public:
   CUDA void print_mzn_statistics() {
     if(config.print_statistics) {
       config.print_mzn_statistics();
-      stats.print_mzn_statistics(config.or_nodes);
+      stats.print_mzn_statistics(config.verbose_solving);
       if(objective.is_optimization() && !best->is_top()) {
         stats.print_mzn_objective(best->project(objective.objective_var().vid()), objective.is_minimization());
       }

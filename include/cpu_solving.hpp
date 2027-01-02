@@ -1243,7 +1243,7 @@ void solve(CP<Itv>& cp, const std::chrono::steady_clock::time_point& start) {
     cp.config.subproblems_power, cp.config.or_nodes, cp.config.subproblems_factor);
   // The dives read the path from the bits of the index, so it must be exactly 2^subproblems_power.
   const size_t num_subproblems = size_t{1} << subproblems_power;
-  // print_mzn_statistics also uses it as a verbosity level, where 0 hides some lines.
+  // Without -p, the statistics must still report one thread.
   cp.config.or_nodes = battery::max(size_t{1}, cp.config.or_nodes);
 
   SharedProblem<Itv> P(
