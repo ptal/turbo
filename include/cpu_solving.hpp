@@ -437,8 +437,6 @@ struct Worker {
   IStore<Itv>& store;
   // One per worker, because PIR::deduce modifies the store. The bytecodes are shared.
   IProp<Itv>& iprop;
-  // The propagated root of the problem, restored before each dive. Set by eps_driver.
-  typename IStore<Itv>::template snapshot_type<StoreAlloc<Itv>> problem_root_snapshot;
   // The propagated root of the current subproblem, used to backtrack to the nodes that are not in
   // `saved_nodes`. Set by solve_subproblem.
   typename IStore<Itv>::template snapshot_type<StoreAlloc<Itv>> root_snapshot;
@@ -472,7 +470,6 @@ struct Worker {
   Worker(const SharedProblem<Itv>& P, IStore<Itv>& store, IProp<Itv>& iprop, LIStore<Itv>& best_store, size_t id)
    : store(store)
    , iprop(iprop)
-   , problem_root_snapshot(store.snapshot(store.get_allocator()))
    , root_snapshot(store.snapshot(store.get_allocator()))
    , root_strategy(P.solve_first_strategy), root_next_var(0)
    , saved_nodes(saved_levels, SavedNode<Itv>(store.get_allocator()))
@@ -1147,22 +1144,13 @@ template <class Itv>
 inline void eps_driver(const SharedProblem<Itv>& P, Worker<Itv>& W, SharedProgress<Itv>& G, CP<Itv>& cp,
                        size_t num_subproblems, int d,
                        const std::chrono::steady_clock::time_point& start) {
-  // A. Propagate the problem root. Each worker does it on its own store and gets the same
-  //    fixpoint, so all the dives start from the same state.
-  W.wl.activate_all();
-  auto root_timer = W.stats.start_timer_host();
-  W.stats.fixpoint_iterations += fixpoint_step(W);
-  W.stats.stop_timer(Timer::FIXPOINT, root_timer);
-  W.problem_root_snapshot = W.store.snapshot(W.store.get_allocator());
-  bool at_problem_root = true;
-
-  // B. One pass per subproblem.
+  // A. One pass per subproblem.
   while(W.subproblem_idx < num_subproblems) {
     if(worker_must_stop(W, G, cp, start)) { break; }
 
-    // B1. Skip a subproblem claimed by a peer: the dive would only meet the same leaf again, and
-    //     the peer has already counted it. A claim is the only valid reason to skip a subproblem,
-    //     otherwise its solutions would be lost.
+    // B. Skip a subproblem claimed by a peer: the dive would only meet the same leaf again, and
+    //    the peer has already counted it. A claim is the only valid reason to skip a subproblem,
+    //    otherwise its solutions would be lost.
     if(G.is_claimed(W.subproblem_idx)) {
       G.dives_skipped.fetch_add(1, std::memory_order_relaxed);
       if(cp.config.verbose_solving >= 2) {
@@ -1180,12 +1168,10 @@ inline void eps_driver(const SharedProblem<Itv>& P, Worker<Itv>& W, SharedProgre
              static_cast<uint64_t>(W.subproblem_idx));
     }
 
-    // C. Go back to the problem root, unless this is the first pass.
-    if(!at_problem_root) {
-      W.wl.reset();                       // an is_bot early exit can leave stale entries behind
-      W.store.restore(W.problem_root_snapshot);
-    }
-    at_problem_root = false;
+    // C. Go back to the problem root. `cp.store` is already propagated (see cpu_solve), and nobody
+    //    modifies it during the search, so all the dives start from the same state.
+    W.wl.reset();                         // an is_bot early exit can leave stale entries behind
+    cp.store->copy_to(W.store);
     W.current_strategy    = P.dive_first_strategy;
     W.next_unassigned_var = 0;
     W.depth               = 0;
@@ -1246,7 +1232,7 @@ void solve(CP<Itv>& cp, const std::chrono::steady_clock::time_point& start) {
   // Without -p, the statistics must still report one thread.
   cp.config.or_nodes = battery::max(size_t{1}, cp.config.or_nodes);
 
-  SharedProblem<Itv> P(
+  const SharedProblem<Itv> P(
     *cp.iprop,
     cp.store->vars(),
     cp.strategies,
@@ -1328,6 +1314,19 @@ void cpu_solve(const Configuration<battery::standard_allocator>& config) {
 
   CP<Itv64Inf> cp(config);
   cp.preprocess();                     // pointers to cp.store / cp.iprop are only valid after this
+  // The preprocessing only propagates when it simplifies the problem. Otherwise, it is done here:
+  // once for all the workers, and before select_universe, which looks at the bounds of the root.
+  if(cp.config.disable_simplify || cp.config.input_format() == InputFormat::TCN) {
+    GaussSeidelIteration().fixpoint(cp.iprop->num_deductions(),
+      [&](size_t i) { return cp.iprop->deduce(i); },
+      [&]() { return cp.iprop->is_bot(); });
+    // Without constraints, this only copies the domains into the constants of the simplifier. They
+    // are converted to the selected universe too, and were unbounded until now.
+    SimplifierStats unused_stats;
+    unused_stats.prepare_next_iteration();
+    cp.simplifier->eliminate_useless_variables(
+      FormulaArena<battery::standard_allocator>(), {}, unused_stats);
+  }
   if(cp.iprop->is_bot()) {
     cp.print_final_solution();
     cp.print_mzn_statistics();
