@@ -1314,12 +1314,13 @@ void cpu_solve(const Configuration<battery::standard_allocator>& config) {
 
   CP<Itv64Inf> cp(config);
   cp.preprocess();                     // pointers to cp.store / cp.iprop are only valid after this
-  // The preprocessing only propagates when it simplifies the problem. Otherwise, it is done here:
-  // once for all the workers, and before select_universe, which looks at the bounds of the root.
+  // Propagate the root once for all the workers, and before select_universe, which looks at its
+  // bounds. The preprocessing does not guarantee a fixpoint: it propagates the constraints before
+  // rewriting them, and only when it simplifies the problem.
+  GaussSeidelIteration().fixpoint(cp.iprop->num_deductions(),
+    [&](size_t i) { return cp.iprop->deduce(i); },
+    [&]() { return cp.iprop->is_bot(); });
   if(cp.config.disable_simplify || cp.config.input_format() == InputFormat::TCN) {
-    GaussSeidelIteration().fixpoint(cp.iprop->num_deductions(),
-      [&](size_t i) { return cp.iprop->deduce(i); },
-      [&]() { return cp.iprop->is_bot(); });
     // Without constraints, this only copies the domains into the constants of the simplifier. They
     // are converted to the selected universe too, and were unbounded until now.
     SimplifierStats unused_stats;
