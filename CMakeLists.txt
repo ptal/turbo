@@ -21,6 +21,7 @@ endif()
 option(LOCAL_DEPS "LOCAL_DEPS" OFF)
 option(TURBO_VERBOSE "Compile with verbose output" ON)
 option(WITH_ASAN "Compile with the Address Sanitizer to check for memory corruption errors" OFF)
+option(WITH_TSAN "Compile with the Thread Sanitizer to check for data races" OFF)
 option(WITH_XCSP3PARSER "Add support for parsing XCSP3 .xml files" ON)
 option(NO_CONCURRENT_MANAGED_MEMORY "Add support for platform not supporting concurrent managed access to memory on GPUs (use pinned memory instead)." OFF)
 option(TURBO_BUILD_DOC "Build the documentation of Turbo." OFF)
@@ -64,6 +65,10 @@ if(GPU)
 endif()
 
 add_executable(turbo src/turbo.cpp src/config.cpp)
+
+# `-arch cpu` searches with std::thread; the unit tests of the state those threads share link it too.
+find_package(Threads REQUIRED)
+
 target_include_directories(turbo PRIVATE include)
 target_compile_options(turbo PRIVATE
     "$<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:NVIDIA>>:SHELL:--ptxas-options=-v>"
@@ -77,7 +82,14 @@ target_compile_options(turbo PRIVATE
     "$<$<AND:$<BOOL:${WITH_ASAN}>,$<COMPILE_LANGUAGE:CXX>>:-fsanitize=address>"
     "$<$<AND:$<BOOL:${WITH_ASAN}>,$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:Clang>>:-fsanitize=address>"
     "$<$<AND:$<BOOL:${WITH_ASAN}>,$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:NVIDIA>>:SHELL:--compiler-options -fsanitize=address>"
+    # Thread Sanitizer, for the search threads of `-arch cpu`. Mutually exclusive with WITH_ASAN, checked below.
+    "$<$<AND:$<BOOL:${WITH_TSAN}>,$<COMPILE_LANGUAGE:CXX>>:-fsanitize=thread>"
+    "$<$<AND:$<BOOL:${WITH_TSAN}>,$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:NVIDIA>>:SHELL:--compiler-options -fsanitize=thread>"
 )
+
+if(WITH_ASAN AND WITH_TSAN)
+  message(FATAL_ERROR "WITH_ASAN and WITH_TSAN cannot both be ON: the two sanitizers' runtimes are incompatible.")
+endif()
 target_compile_options(turbo PRIVATE "$<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:NVIDIA>>:-lineinfo>")
 
 target_compile_definitions(turbo PRIVATE CUDA_THREADS_PER_BLOCK=256)
@@ -94,11 +106,13 @@ if(NO_CONCURRENT_MANAGED_MEMORY)
   target_compile_definitions(turbo PRIVATE NO_CONCURRENT_MANAGED_MEMORY)
 endif()
 
-target_link_libraries(turbo PRIVATE lala_parsing lala_pc)
+target_link_libraries(turbo PRIVATE lala_parsing lala_pc Threads::Threads)
 target_link_options(turbo PRIVATE
     $<$<AND:$<BOOL:${WITH_ASAN}>,$<CXX_COMPILER_ID:GNU>>:-fsanitize=address;-static-libasan>
     $<$<AND:$<BOOL:${WITH_ASAN}>,$<CXX_COMPILER_ID:Clang>>:-fsanitize=address>
     $<$<AND:$<BOOL:${WITH_ASAN}>,$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/INCREMENTAL:NO>
+    $<$<AND:$<BOOL:${WITH_TSAN}>,$<CXX_COMPILER_ID:GNU>>:-fsanitize=thread>
+    $<$<AND:$<BOOL:${WITH_TSAN}>,$<CXX_COMPILER_ID:Clang>>:-fsanitize=thread>
     $<$<CXX_COMPILER_ID:MSVC>:/NODEFAULTLIB:LIBCMT /STACK:8388608>
     # Link an optional initialization library ${TURBO_INITLIB}
     $<$<AND:$<BOOL:${TURBO_INITLIB}>,$<CXX_COMPILER_ID:GNU>>:SHELL:--whole-archive -l${TURBO_INITLIB} --no-whole-archive>
@@ -133,7 +147,12 @@ if(TURBO_BUILD_TESTS)
     add_executable(${test_name} ${file})
     target_include_directories(${test_name} PRIVATE include tests/include)
     target_compile_definitions(${test_name} PRIVATE CUDA_THREADS_PER_BLOCK=256) # Used in config.hpp.
-    target_link_libraries(${test_name} lala_parsing lala_pc gtest_main)
+    target_link_libraries(${test_name} lala_parsing lala_pc gtest_main Threads::Threads)
+    # WITH_TSAN has to reach the test binaries too; plain if() since these are always host C++.
+    if(WITH_TSAN)
+      target_compile_options(${test_name} PRIVATE -fsanitize=thread)
+      target_link_options(${test_name} PRIVATE -fsanitize=thread)
+    endif()
     gtest_discover_tests(${test_name})
   endforeach()
 endif()
